@@ -1,0 +1,569 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { StoryScene } from '../../viewer/app/games/dotabyss/scene.js'
+
+/** 最小 DOM 节点：只实现舞台层用到的属性与方法。 */
+class FakeElement {
+  /** @param {string} tag - 标签名。 */
+  constructor(tag) {
+    this.tagName = tag
+    this.style = {}
+    this.dataset = {}
+    this.className = ''
+    this.hidden = false
+    this.isConnected = true
+    this.parent = null
+    this.children = []
+    this.classes = []
+    this.srcAssignments = []
+    this._src = ''
+    Object.defineProperty(this, 'src', {
+      get: () => this._src,
+      set: (value) => {
+        this._src = value
+        this.srcAssignments.push(value)
+      },
+    })
+    this.classList = {
+      /** @param {string} name - 类名。 @returns {void} */
+      add: (name) => {
+        this.classes.push(name)
+        this.className = `${this.className} ${name}`.trim()
+      },
+    }
+  }
+
+  /** @param {...FakeElement} nodes - 子节点。 @returns {void} */
+  append(...nodes) {
+    for (const node of nodes) {
+      node.parent = this
+      this.children.push(node)
+    }
+  }
+
+  /** @param {...FakeElement} nodes - 子节点。 @returns {void} */
+  prepend(...nodes) {
+    for (const node of nodes) {
+      node.parent = this
+      this.children.unshift(node)
+    }
+  }
+
+  /** @param {...FakeElement} nodes - 新子节点。 @returns {void} */
+  replaceChildren(...nodes) {
+    for (const child of this.children) child.isConnected = false
+    this.children = []
+    this.append(...nodes)
+  }
+
+  /** @returns {void} */
+  remove() {
+    if (!this.parent) return
+    this.parent.children = this.parent.children.filter((item) => item !== this)
+    this.parent = null
+    this.isConnected = false
+  }
+
+  /** @returns {object} 固定矩形。 */
+  getBoundingClientRect() {
+    return { width: 1920, height: 1080 }
+  }
+
+  /** @param {string} tag - 标签名。 @returns {FakeElement} 副本。 */
+  cloneNode(tag) {
+    return new FakeElement(tag ?? this.tagName)
+  }
+}
+
+/** @returns {object} 只够舞台层使用的播放器替身。 */
+function harness() {
+  const stage = new FakeElement('div')
+  stage.ownerDocument = { createElement: (tag) => new FakeElement(tag) }
+  const back = new FakeElement('img')
+  const camera = new FakeElement('div')
+  const player = {
+    stage,
+    back,
+    camera,
+    window: null,
+    story: { actors: {}, program: { dot_stage: false } },
+    token: 0,
+    sceneBase: '/scene',
+    asset: (path) => path,
+    spineReady: () => true,
+    mountSpine: () => ({ booted: Promise.resolve(), play: () => true, destroy() {} }),
+    fetchJson: async () => { throw new Error('测试不读取文档') },
+    portraitScene: async () => ({ layers: [] }),
+    /** @param {FakeElement} element - 目标。 @param {object} properties - 样式。 @returns {Promise<void>} */
+    animate: async (element, properties) => { Object.assign(element.style, properties) },
+  }
+  const scene = new StoryScene(player)
+  return { scene, player, camera, back, stage }
+}
+
+/** 向舞台塞一个已经载入的立绘，绕过图片与分层文档。 @returns {object} 角色。 */
+function actor(scene, id = 'chara_1') {
+  const record = {
+    el: new FakeElement('div'),
+    body: new FakeElement('div'),
+    x: 100,
+    y: 50,
+    scale: 1,
+    scaleX: 1,
+    scaleY: 1,
+    facing: 1,
+    rotation: 0,
+    offsetX: 0,
+    offsetY: 0,
+    face: 'Normal',
+    closed: false,
+    pose: 0,
+    layers: [],
+    anchors: {},
+  }
+  scene.root.append(record.el)
+  scene.actors.set(id, record)
+  return record
+}
+
+/** @param {StoryScene} scene - 舞台。 @param {string} op - 命令。 @param {string[]} args - 参数。 @returns {Promise<boolean>} */
+function run(scene, op, args) {
+  return scene.execute({ op, args, source: 0 })
+}
+
+test('场景:dotcamerazoom 与 dotcameramove 更新同一个相机状态', async () => {
+  const { scene, camera } = harness()
+
+  assert.equal(await run(scene, 'dotcamerazoom', ['1.3', '0', 'Set']), true)
+  assert.match(camera.style.transform, /scale\(1\.3\)/u)
+
+  await run(scene, 'dotcameramove', ['15', '0', 'LinearTarget', '0', 'OnlyX'])
+  assert.match(camera.style.transform, /translate\(calc\(15 \* var\(--dotabyss-unit\)\)/u)
+  assert.doesNotMatch(camera.style.transform, /translate\(calc\(15 [^)]*\), calc\(-0/u)
+
+  await run(scene, 'dotcameramove', ['0', '200', 'LinearTarget', '0', 'OnlyY'])
+  // OnlyY 保留上次的 x=15，只改 y。
+  assert.match(camera.style.transform, /translate\(calc\(15 \* var\(--dotabyss-unit\)\), calc\(-200/u)
+})
+
+test('场景:分层立绘的阴影挂到 Body 而不是最底层图层', async () => {
+  const { scene, player } = harness()
+  player.story.actors.chara_1 = { file: '/body.png', scene: '/scene.json' }
+  player.portraitScene = async () => ({
+    width: 100,
+    height: 200,
+    layers: [
+      { file: '/back.png', x: 0, y: 0, width: 10, height: 10, active: true, name: 'Pose/BackContent/BackContent01' },
+      { file: '/body.png', x: 0, y: 0, width: 10, height: 10, active: true, name: 'Pose/Body' },
+      { file: '/front.png', x: 0, y: 0, width: 10, height: 10, active: true, name: 'Pose/FrontContent/Pose01' },
+    ],
+  })
+
+  const record = await scene.actor('chara_1')
+
+  const base = record.layers.filter((layer) => layer.el.classes.includes('dotabyss-actor-base'))
+  assert.deepEqual(base.map((layer) => layer.name), ['Pose/Body'])
+})
+
+test('场景:角色载入不请求图层,登台后按表情与姿势惰性载入', async () => {
+  const { scene, player } = harness()
+  player.story.actors.chara_1 = { file: '/body.png', scene: '/scene.json' }
+  player.portraitScene = async () => ({
+    layers: [
+      { file: '/back.png', active: true, name: 'StandZoomPos/Pose/BackContent/BackContent01' },
+      { file: '/body.png', active: true, name: 'StandZoomPos/Pose/Body' },
+      { file: '/normal.png', active: true, name: 'StandZoomPos/Pose/Body/FaceContent/Normal' },
+      { file: '/normal-closed.png', active: true, name: 'StandZoomPos/Pose/Body/FaceContent/Normal/Closed' },
+      { file: '/happy.png', active: true, name: 'StandZoomPos/Pose/Body/FaceContent/Happy' },
+      { file: '/happy-closed.png', active: true, name: 'StandZoomPos/Pose/Body/FaceContent/Happy/Closed' },
+      { file: '/pose1-body.png', active: true, name: 'StandZoomPos/Pose1/Body' },
+      { file: '/pose1-normal.png', active: true, name: 'StandZoomPos/Pose1/Body/FaceContent/Normal' },
+      { file: '/pose1-happy.png', active: true, name: 'StandZoomPos/Pose1/Body/FaceContent/Happy' },
+    ],
+  })
+
+  const record = await scene.actor('chara_1')
+  const byName = (name) => record.layers.find((layer) => layer.name === name)
+  const body = byName('StandZoomPos/Pose/Body')
+  const back = byName('StandZoomPos/Pose/BackContent/BackContent01')
+  const normal = byName('StandZoomPos/Pose/Body/FaceContent/Normal')
+  const normalClosed = byName('StandZoomPos/Pose/Body/FaceContent/Normal/Closed')
+  const happy = byName('StandZoomPos/Pose/Body/FaceContent/Happy')
+  const happyClosed = byName('StandZoomPos/Pose/Body/FaceContent/Happy/Closed')
+  const pose1Body = byName('StandZoomPos/Pose1/Body')
+  const pose1Normal = byName('StandZoomPos/Pose1/Body/FaceContent/Normal')
+  const pose1Happy = byName('StandZoomPos/Pose1/Body/FaceContent/Happy')
+
+  assert.equal(record.el.hidden, true)
+  assert.equal(body.file, '/body.png')
+  for (const layer of [body, back, normal, normalClosed, happy, happyClosed, pose1Body, pose1Normal, pose1Happy]) {
+    assert.equal(layer.el.src, '')
+  }
+
+  await run(scene, 'charashow', ['chara_1', '0'])
+  assert.equal(body.el.src, '/body.png')
+  assert.equal(back.el.src, '/back.png')
+  assert.equal(normal.el.src, '/normal.png')
+  assert.equal(normalClosed.el.src, '')
+  assert.equal(happy.el.src, '')
+  assert.equal(happyClosed.el.src, '')
+  assert.equal(pose1Body.el.src, '')
+
+  await run(scene, 'charaface', ['chara_1', 'FaceHappy'])
+  assert.equal(normal.el.hidden, true)
+  assert.equal(happy.el.src, '/happy.png')
+  assert.equal(happyClosed.el.src, '')
+
+  await run(scene, 'charaface', ['chara_1', 'EyeClosed'])
+  assert.equal(happy.el.hidden, true)
+  assert.equal(happyClosed.el.hidden, false)
+  assert.equal(happyClosed.el.src, '/happy-closed.png')
+  assert.equal(normalClosed.el.src, '')
+
+  await run(scene, 'charapose', ['chara_1', '2'])
+  assert.equal(pose1Body.el.src, '/pose1-body.png')
+  assert.equal(pose1Happy.el.src, '/pose1-happy.png')
+  assert.equal(pose1Normal.el.src, '')
+
+  const happyWrites = happy.el.srcAssignments.length
+  scene.ensureLayerLoaded(happy)
+  scene.ensureLayerLoaded(happy)
+  assert.equal(happy.el.srcAssignments.length, happyWrites)
+})
+
+test('场景:未登台角色的表情与姿势变化不会载入任何图层', async () => {
+  const { scene, player } = harness()
+  player.story.actors.chara_waiting = { file: '/body.png', scene: '/scene.json' }
+  player.portraitScene = async () => ({
+    layers: [
+      { file: '/body.png', active: true, name: 'StandZoomPos/Pose/Body' },
+      { file: '/happy.png', active: true, name: 'StandZoomPos/Pose/Body/FaceContent/Happy' },
+      { file: '/pose1.png', active: true, name: 'StandZoomPos/Pose1/Body' },
+    ],
+  })
+
+  const record = await scene.actor('chara_waiting')
+  await run(scene, 'charaface', ['chara_waiting', 'FaceHappy'])
+  await run(scene, 'charapose', ['chara_waiting', '2'])
+
+  assert.equal(record.el.hidden, true)
+  assert.equal(record.layers[0].el.src, '')
+  assert.equal(record.layers[1].el.src, '')
+  assert.equal(record.layers[2].el.src, '')
+})
+
+test('场景:其他角色显示入口同步载入当前图层', async () => {
+  const { scene, player } = harness()
+  const spec = { file: '/body.png', scene: '/scene.json' }
+  player.story.actors = {
+    chara_objectshow: spec,
+    chara_alpha: spec,
+    chara_explicit: spec,
+  }
+  player.portraitScene = async () => ({
+    layers: [
+      { file: '/body.png', active: true, name: 'StandZoomPos/Pose/Body' },
+      { file: '/normal.png', active: true, name: 'StandZoomPos/Pose/Body/FaceContent/Normal' },
+    ],
+  })
+  const currentFace = (record) => record.layers.find((layer) => layer.file === '/normal.png')
+
+  const objectActor = await scene.actor('chara_objectshow')
+  await run(scene, 'objectshow', ['chara_objectshow', '0'])
+  assert.equal(currentFace(objectActor).el.src, '/normal.png')
+
+  const alphaActor = await scene.actor('chara_alpha')
+  await run(scene, 'charashowalpha', ['chara_alpha', '0.5', '0'])
+  assert.equal(currentFace(alphaActor).el.src, '/normal.png')
+
+  const explicitActor = await scene.actor('chara_explicit')
+  await scene.execute({ op: 'charaload', args: ['chara_explicit'], hidden: false })
+  assert.equal(currentFace(explicitActor).el.src, '/normal.png')
+})
+
+test('场景:dotcameralensmove 按视口比例换算成纵向位移', async () => {
+  const { scene, camera } = harness()
+
+  await run(scene, 'dotcameralensmove', ['-0.25', 'LinearTarget', '0'])
+
+  // -0.25 × 1080 = -270；cameraTransform 的纵向取反把它写成 +270 的位移。
+  assert.match(camera.style.transform, /calc\(270 \* var\(--dotabyss-unit\)\)/u)
+  assert.doesNotMatch(camera.style.transform, /calc\(-270 \* var\(--dotabyss-unit\)\)/u)
+})
+
+test('场景:dotcamerainit 复位相机', async () => {
+  const { scene, camera } = harness()
+
+  await run(scene, 'dotcamerazoom', ['2', '0'])
+  await run(scene, 'dotcamerainit', ['0', '0', '1'])
+
+  assert.match(camera.style.transform, /scale\(1\)/u)
+  assert.doesNotMatch(camera.style.transform, /scale\(2\)/u)
+})
+
+test('场景:objectdirect 翻转朝向，objectdelete 移除角色', async () => {
+  const { scene } = harness()
+  const record = actor(scene)
+
+  await run(scene, 'objectdirect', ['chara_1', 'LEFT'])
+  assert.equal(record.facing, -1)
+  assert.match(record.el.style.transform, /scale\(-1, 1\)/u)
+
+  await run(scene, 'objectdirect', ['chara_1', 'RIGHT'])
+  assert.equal(record.facing, 1)
+
+  await run(scene, 'objectdelete', ['chara_1'])
+  assert.equal(scene.actors.has('chara_1'), false)
+  assert.equal(record.el.isConnected, false)
+})
+
+test('场景:objectshow 与 objecthide 切换像素舞台物件显隐', async () => {
+  const { scene } = harness()
+  const record = actor(scene)
+  record.el.hidden = true
+
+  assert.equal(await run(scene, 'objectshow', ['chara_1', '0']), true)
+  assert.equal(record.el.hidden, false)
+  assert.equal(record.el.style.opacity, '1')
+
+  assert.equal(await run(scene, 'objecthide', ['chara_1', '0']), true)
+  assert.equal(record.el.hidden, true)
+  assert.equal(record.el.style.opacity, '0')
+
+  // 槽位不存在也按已处理返回，不落到运行时的未实现计数。
+  assert.equal(await run(scene, 'objectshow', ['missing', '0']), true)
+})
+
+test('场景:dotcharacolor 按 RGB 最大值近似角色染色', async () => {
+  const { scene } = harness()
+  const record = actor(scene)
+
+  await run(scene, 'dotcharacolor', ['chara_1', '0', '0', '0', '0'])
+  assert.equal(record.body.style.filter, 'brightness(0)')
+
+  await run(scene, 'dotcharacolor', ['chara_1', '0', '255', '255', '255'])
+  assert.equal(record.body.style.filter, 'brightness(1)')
+})
+
+test('场景:objectemo 与 charaemo 一样挂情绪图', async () => {
+  const { scene } = harness()
+  const record = actor(scene)
+
+  const handled = await scene.execute({
+    op: 'objectemo',
+    args: ['chara_1', 'Anger'],
+    resource: '/emo.png',
+    source: 0,
+  })
+
+  assert.equal(handled, true)
+  const host = record.body.children.find((child) => child.className === 'dotabyss-emotion')
+  assert.ok(host)
+  assert.equal(host.children[0].src, '/emo.png')
+})
+
+test('场景:dotscale、objectrotate、dotarcmove 与 setval 组合到角色变换', async () => {
+  const { scene } = harness()
+  const record = actor(scene)
+
+  await run(scene, 'dotscale', ['chara_1', '0', '1.2', '1.3', 'set'])
+  assert.match(record.el.style.transform, /scale\(1\.2, 1\.3\)/u)
+
+  await run(scene, 'objectrotate', ['chara_1', '0', '45', 'LinearTarget'])
+  assert.match(record.el.style.transform, /rotate\(45deg\)/u)
+
+  // 像素剧情的异步写法归一后是 dotobjectrotate，行为与 objectrotate 相同。
+  await run(scene, 'dotobjectrotate', ['chara_1', '0', '90', 'LinearTarget'])
+  assert.match(record.el.style.transform, /rotate\(90deg\)/u)
+
+  await run(scene, 'dotarcmove', ['chara_1', '0', 'XY', '-2', '1', '0', 'Linear'])
+  assert.match(record.el.style.transform, /translate\(calc\(-192 \* var\(--dotabyss-unit\)\), calc\(-96/u)
+
+  // setval 直接改舞台单位坐标，覆盖上一条位移。
+  await run(scene, 'setval', ['chara_1.x', '4'])
+  assert.match(record.el.style.transform, /translate\(calc\(384 \* var\(--dotabyss-unit\)\)/u)
+})
+
+test('场景:dotbgblur 只模糊背景与副图层，dotbgshow/delete 记录层状态', async () => {
+  const { scene, back, player } = harness()
+
+  await run(scene, 'dotbgshow', ['bg_0', '0'])
+  await run(scene, 'dotbgshow', ['bg_1', '-1'])
+  assert.deepEqual([...scene.dotLayers], ['bg_0', 'bg_1'])
+
+  await run(scene, 'dotbgdelete', ['bg_0'])
+  assert.deepEqual([...scene.dotLayers], ['bg_1'])
+
+  await run(scene, 'dotbgblur', ['0.5', '0'])
+  assert.equal(back.style.filter, 'blur(8px)')
+  assert.equal(scene.imagesRoot.style.filter, 'blur(8px)')
+  assert.equal(player.camera.style.filter, undefined)
+
+  await run(scene, 'dotbgblur', ['0', '0'])
+  assert.equal(back.style.filter, 'none')
+})
+
+test('场景:objectmotion / balloonload / l2dlipsyncmode 显式处理但不改画面', async () => {
+  const { scene } = harness()
+  const record = actor(scene)
+  const before = JSON.stringify(record.el.style)
+
+  assert.equal(await run(scene, 'objectmotion', ['chara_1', 'C_Wait', '0', '1']), true)
+  assert.equal(await run(scene, 'balloonload', []), true)
+  assert.equal(await run(scene, 'l2dlipsyncmode', ['multi']), true)
+  assert.equal(JSON.stringify(record.el.style), before)
+})
+
+test('场景:charaload 挂载 Spine,reset 与 objectdelete 都销毁 viewer', async () => {
+  const { scene, player } = harness()
+  player.story.actors.chara_spine = {
+    id: '300101000',
+    name: 'Spine 角色',
+    spine: {
+      skel: 'assets/actor.skel',
+      atlas: 'assets/actor.atlas',
+      images: ['assets/SpineSD.png'],
+    },
+  }
+  const mounts = []
+  const destroyed = []
+  player.mountSpine = (options) => {
+    mounts.push(options)
+    return {
+      booted: Promise.resolve(),
+      play: () => true,
+      destroy: () => destroyed.push(options.container),
+    }
+  }
+
+  await run(scene, 'charaload', ['chara_spine'])
+  const mountedActor = scene.actors.get('chara_spine')
+  assert.ok(mountedActor.viewer)
+  assert.equal(mounts.length, 1)
+  assert.equal(mounts[0].skelUrl, 'assets/actor.skel')
+  assert.equal(mounts[0].atlasUrl, 'assets/actor.atlas')
+  assert.deepEqual(mounts[0].imageUrls, ['assets/SpineSD.png'])
+  assert.deepEqual(mounts[0].prefer, ['C_Wait', 'wait', 'idle', 'stand', 'N_talk'])
+  assert.equal(mounts[0].fit, 'contain')
+  assert.equal(mounts[0].paused, false)
+  assert.equal(mountedActor.body.children[0].className, 'dotabyss-actor-spine')
+  assert.equal(mountedActor.body.children[0].style.width, 'calc(839.97 * var(--dotabyss-unit))')
+  assert.equal(mountedActor.body.children[0].style.height, 'calc(900 * var(--dotabyss-unit))')
+  assert.equal(mountedActor.body.children[0].style.left, 'calc(-419.985 * var(--dotabyss-unit))')
+
+  scene.reset()
+  assert.equal(destroyed.length, 1)
+  assert.equal(mountedActor.viewer, null)
+
+  await run(scene, 'charaload', ['chara_spine'])
+  const deletedActor = scene.actors.get('chara_spine')
+  await run(scene, 'objectdelete', ['chara_spine'])
+  assert.equal(destroyed.length, 2)
+  assert.equal(deletedActor.viewer, null)
+})
+
+test('场景:Spine runtime 不可用时不抛错且不尝试挂载', async () => {
+  const { scene, player } = harness()
+  player.story.actors.chara_spine = {
+    id: '300101000',
+    name: 'Spine 角色',
+    spine: { skel: 'a.skel', atlas: 'a.atlas', images: ['a.png'] },
+  }
+  player.spineReady = () => false
+  let mounts = 0
+  player.mountSpine = () => { mounts += 1 }
+
+  await assert.doesNotReject(run(scene, 'charaload', ['chara_spine']))
+  assert.equal(mounts, 0)
+  assert.equal(scene.actors.get('chara_spine').viewer, null)
+})
+
+test('场景:Spine 挂载异常回退到图片,初始化期间删除会销毁迟到 viewer', async () => {
+  const { scene, player } = harness()
+  player.story.actors.chara_fallback = {
+    id: '300101000',
+    name: '静态回退角色',
+    file: 'assets/fallback.png',
+    spine: { skel: 'a.skel', atlas: 'a.atlas', images: ['a.png'] },
+  }
+  player.mountSpine = () => { throw new Error('挂载失败') }
+
+  await assert.doesNotReject(run(scene, 'charaload', ['chara_fallback']))
+  const fallbackActor = scene.actors.get('chara_fallback')
+  assert.equal(fallbackActor.viewer, null)
+  assert.equal(fallbackActor.layers.length, 1)
+  assert.equal(fallbackActor.layers[0].el.src, '')
+  await run(scene, 'charashow', ['chara_fallback', '0'])
+  assert.equal(fallbackActor.layers[0].el.src, 'assets/fallback.png')
+
+  player.story.actors.chara_async_fallback = {
+    id: '300101002',
+    name: '异步失败角色',
+    file: 'assets/async-fallback.png',
+    spine: { skel: 'c.skel', atlas: 'c.atlas', images: ['c.png'] },
+  }
+  player.mountSpine = () => ({
+    booted: Promise.reject(new Error('骨架读取失败')),
+    destroy() {},
+  })
+  await run(scene, 'charaload', ['chara_async_fallback'])
+  await new Promise((resolve) => setImmediate(resolve))
+  const asyncFallback = scene.actors.get('chara_async_fallback')
+  assert.equal(asyncFallback.viewer, null)
+  assert.equal(asyncFallback.layers[0].el.src, '')
+  await run(scene, 'charashow', ['chara_async_fallback', '0'])
+  assert.equal(asyncFallback.layers[0].el.src, 'assets/async-fallback.png')
+
+  let resolveBoot
+  let destroyed = 0
+  player.story.actors.chara_late = {
+    id: '300101001',
+    name: '迟到角色',
+    spine: { skel: 'b.skel', atlas: 'b.atlas', images: ['b.png'] },
+  }
+  player.mountSpine = () => ({
+    booted: new Promise((resolve) => { resolveBoot = resolve }),
+    destroy: () => { destroyed += 1 },
+  })
+  await run(scene, 'charaload', ['chara_late'])
+  await run(scene, 'objectdelete', ['chara_late'])
+  resolveBoot()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(destroyed, 1)
+  assert.equal(scene.actors.has('chara_late'), false)
+})
+
+test('场景:Spine 动作命令按 N_ 前缀决定是否循环', async () => {
+  const { scene, player } = harness()
+  player.story.actors.chara_spine = {
+    id: '300101000',
+    name: 'Spine 角色',
+    spine: { skel: 'a.skel', atlas: 'a.atlas', images: ['a.png'] },
+  }
+  const played = []
+  let resolveBoot
+  player.mountSpine = () => ({
+    booted: new Promise((resolve) => { resolveBoot = resolve }),
+    play: (...args) => played.push(args),
+    destroy() {},
+  })
+
+  await run(scene, 'charaload', ['chara_spine'])
+  resolveBoot()
+  await Promise.resolve()
+  await Promise.resolve()
+  await run(scene, 'objectmotion', ['chara_spine', 'C_Wait'])
+  await run(scene, 'objectskilltrigger', ['chara_spine', 'N_Yes'])
+  await run(scene, 'dotobjectskilltrigger', ['chara_spine', 'Skill01'])
+  assert.deepEqual(played, [['C_Wait', true], ['N_Yes', false], ['Skill01', true]])
+})
+
+test('场景:dotprefabshow / dotprefabdelete 对不存在的槽位不报错', async () => {
+  const { scene } = harness()
+
+  assert.equal(await run(scene, 'dotprefabshow', ['missing', 'CONT', '0']), true)
+  assert.equal(await run(scene, 'dotprefabdelete', ['missing']), true)
+  assert.equal(await run(scene, 'dotprefabmovethrow', ['missing', '0.5', 'chara_1']), true)
+})

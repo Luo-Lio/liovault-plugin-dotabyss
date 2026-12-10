@@ -1,0 +1,614 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+
+import {
+  PAGE_GAP,
+  STORY_CHAPTER_PAGE_SIZE,
+  STORY_EPISODE_PAGE_SIZE,
+  clampPage,
+  pageSlice,
+  paginationSlots,
+} from '../../viewer/app/games/dotabyss/story-pages.js'
+import { characterStoryGroups } from '../../viewer/app/games/dotabyss/dotabyss-batch.js'
+import { isR18Story } from '../../viewer/app/games/dotabyss/dotabyss-story-series.js'
+import { pendingTaskProgress } from '../../viewer/app/games/dotabyss/dotabyss-tasks.js'
+
+const html = readFileSync(new URL('../../viewer/app/games/dotabyss/index.html', import.meta.url), 'utf8')
+const css = readFileSync(new URL('../../viewer/app/games/dotabyss/page.css', import.meta.url), 'utf8')
+const js = readFileSync(new URL('../../viewer/app/games/dotabyss/page.js', import.meta.url), 'utf8')
+const gallery = readFileSync(new URL('../../viewer/app/games/dotabyss/character-gallery.js', import.meta.url), 'utf8')
+const cover = readFileSync(new URL('../../viewer/app/games/dotabyss/story-cover.js', import.meta.url), 'utf8')
+
+test('页面:剧情、角色与播放器模板都已就位', () => {
+  assert.match(html, /href="\.\/page\.css"/u)
+  assert.match(html, /src="\.\/page\.js"/u)
+  for (const id of ['paApp', 'paStory', 'paCharacters', 'paRoster', 'paChar', 'paChapterList',
+    'paStoryEpList', 'paRosterGrid', 'paPlayerTemplate', 'paStoryPlayer', 'paChapterSheet',
+    'paAlert', 'paNavNote', 'paToast', 'paCharBody', 'paSearch', 'paFavOnly', 'paFilterSheet',
+    'paDetailName', 'paToolsToggle', 'paTasksBtn', 'paTaskCount', 'paTaskScrim', 'paTaskSheet',
+    'paTaskWorkers', 'paTaskRetention', 'paTaskSettingsForm', 'paTaskSheetBody']) {
+    assert.match(html, new RegExp(`id="${id}"`, 'u'), id)
+  }
+  for (const tab of ['story', 'characters']) {
+    assert.match(html, new RegExp(`data-pa-tab="${tab}"`, 'u'), tab)
+  }
+  assert.doesNotMatch(html, /data-pa-tab="tavern"/u)
+  assert.doesNotMatch(html, /paTavern|paMainPlayer|paSidePlayer/u)
+  assert.match(html, /<template id="paPlayerTemplate">/u)
+  assert.match(html, /data-role="notice"[^>]*aria-live="polite"/u)
+  for (const role of ['stage', 'bg', 'cast', 'dialogue', 'narration', 'status', 'notice',
+    'prev', 'play', 'next', 'stop', 'fullscreen']) {
+    assert.match(html, new RegExp(`data-role="${role}"`, 'u'), role)
+  }
+  assert.match(html, /class="pa-frame"[^>]*type="button"[^>]*data-role="stage"/u)
+  assert.match(html, /data-role="stage"[^>]*aria-label="剧情舞台/u)
+  assert.doesNotMatch(html, /data-role="slot-/u)
+})
+
+test('页面:page.js 读取的每个 id 都存在于 HTML', () => {
+  const ids = new Set([...js.matchAll(/byId\('([^']+)'\)/gu)].map((match) => match[1]))
+  assert.ok(ids.size > 0)
+  for (const id of ids) assert.match(html, new RegExp(`id="${id}"`, 'u'), id)
+})
+
+test('剧情:当前章节可按需下载未完成的剧情素材', () => {
+  assert.match(html, /<button class="pa-ep-download" id="paChapterDownload" type="button" aria-label="下载当前章节的剧情素材" hidden>/u)
+  assert.match(js, /chapterDownload: byId\('paChapterDownload'\)/u)
+  assert.match(js, /dom\.chapterDownload\.hidden = !isLocal \|\| !hasStoryKey \|\| chapter\.playable >= chapter\.stories\.length/u)
+  assert.match(js, /dom\.chapterDownload\.hidden = true/u)
+  assert.match(js, /allow_version_change: true, story_keys: keys \}, '剧情 · ' \+ \(chapter\.title \|\| '本章'\)/u)
+})
+
+function extractLocalFunctions(names, context = {}) {
+  const definitions = names.map((name) => {
+    const asyncStart = js.indexOf(`async function ${name}(`)
+    const start = asyncStart >= 0 ? asyncStart : js.indexOf(`function ${name}(`)
+    assert.notEqual(start, -1, name)
+    let depth = 0
+    let opened = false
+    for (let index = start; index < js.length; index += 1) {
+      if (js[index] === '{') {
+        opened = true
+        depth += 1
+      }
+      if (js[index] === '}') depth -= 1
+      if (opened && depth === 0) return js.slice(start, index + 1)
+    }
+    assert.fail(`function ${name} is not closed`)
+  })
+  return runInNewContext(`${definitions.join('\n')}; ({ ${names.join(', ')} })`, context)
+}
+
+test('角色资源:可下载语音不冒充已下载,剧情按可播放数显示', () => {
+  const { rosterVoiceInfo, storyResourceInfo } = extractLocalFunctions(['rosterVoiceInfo', 'storyResourceInfo'])
+  const voicePending = rosterVoiceInfo({ roster: { voice: null, voiceGroups: ['hmn_100000001'] } })
+  assert.equal(voicePending.available, false)
+  assert.equal(voicePending.downloadable, true)
+  assert.equal(voicePending.text, '未下载 · 1 组可下载')
+
+  const voiceDownloaded = rosterVoiceInfo({ roster: { voice: { count: 3 }, voiceGroups: ['hmn_100000001'] } })
+  assert.equal(voiceDownloaded.available, true)
+  assert.equal(voiceDownloaded.text, '3 条语音')
+
+  const noPlayable = storyResourceInfo([{ playable: false }, { playable: false }])
+  assert.equal(noPlayable.pending, true)
+  assert.equal(noPlayable.complete, false)
+  assert.equal(noPlayable.text, '未下载 · 2 段')
+
+  const partiallyPlayable = storyResourceInfo([{ playable: true }, { playable: false }, { playable: true }])
+  assert.equal(partiallyPlayable.ok, true)
+  assert.equal(partiallyPlayable.complete, false)
+  assert.equal(partiallyPlayable.text, '2/3 可播放')
+
+  const fullyPlayable = storyResourceInfo([{ playable: true }, { playable: true }])
+  assert.equal(fullyPlayable.complete, true)
+  assert.equal(fullyPlayable.text, '2 段')
+})
+
+test('角色详情:已全部可播时剧情入口仍启用并标记完成', () => {
+  const makeButton = () => ({
+    disabled: true,
+    title: '',
+    dataset: {},
+    attributes: {},
+    setAttribute(name, value) { this.attributes[name] = value },
+    removeAttribute(name) {
+      delete this.attributes[name]
+      if (name === 'title') this.title = ''
+    },
+  })
+  const makeDom = () => ({
+    dlSprites: makeButton(),
+    dlVoice: makeButton(),
+    dlStory: makeButton(),
+    dlStoryAll: makeButton(),
+    dlStoryR18: makeButton(),
+  })
+  const runUpdate = (character) => {
+    const dom = makeDom()
+    const { updateDetailDownloads } = extractLocalFunctions(
+      ['updateDetailDownloads', 'storyResourceInfo', 'rosterVoiceInfo'],
+      {
+        dom,
+        batchGroups: {},
+        storyGroups: characterStoryGroups([character]),
+        isR18Story,
+        characterName: (item) => item.name,
+      },
+    )
+    updateDetailDownloads(character)
+    return dom
+  }
+  const character = {
+    id: '1',
+    name: 'Alice',
+    roster: { voice: null, voiceGroups: [] },
+    stories: [
+      { key: 'hmn_10010010001', playable: true },
+      { key: 'hmn_10010010002', playable: true },
+      { key: 'men_10010010003', playable: true },
+      { key: 'men_10010010004', playable: true },
+      { key: 'hmr_10010010005', playable: true },
+      { key: 'hmr_10010010006', playable: true },
+      { key: 'hmr_10010010007', playable: true },
+    ],
+  }
+  const dom = runUpdate(character)
+  assert.deepEqual(characterStoryGroups([character])['1'], { story: [], r18: [] })
+  assert.equal(dom.dlStory.disabled, false)
+  assert.equal(dom.dlStoryAll.disabled, false)
+  assert.equal(dom.dlStoryR18.disabled, false)
+  assert.equal(dom.dlStory.title, '剧情已全部下载')
+  assert.equal(dom.dlStoryAll.title, '剧情已全部下载')
+  assert.equal(dom.dlStoryR18.title, 'R18 剧情已全部下载')
+
+  const noR18 = runUpdate({ ...character, id: '2', stories: character.stories.slice(0, 4) })
+  assert.equal(noR18.dlStory.disabled, false)
+  assert.equal(noR18.dlStoryAll.disabled, false)
+  assert.equal(noR18.dlStoryR18.disabled, true)
+
+  const empty = runUpdate({ ...character, id: '3', stories: [] })
+  assert.equal(empty.dlStory.disabled, true)
+  assert.equal(empty.dlStoryAll.disabled, true)
+  assert.equal(empty.dlStoryR18.disabled, true)
+})
+
+test('角色下载:已全部可播时提示完成,无剧情时提示没有可下载项', async () => {
+  const playable = {
+    id: '1',
+    name: 'Alice',
+    stories: [
+      { key: 'hmn_10010010001', playable: true },
+      { key: 'men_10010010002', playable: true },
+      { key: 'hmr_10010010003', playable: true },
+    ],
+  }
+  const empty = { id: '2', name: 'Bob', stories: [] }
+  const runDownload = async (character) => {
+    const toasts = []
+    const submissions = []
+    const { downloadCharacter } = extractLocalFunctions(['downloadCharacter'], {
+      isLocal: true,
+      archive: { characters: [character] },
+      detailId: character.id,
+      batchGroups: {},
+      storyGroups: characterStoryGroups([character]),
+      isR18Story,
+      GAME: 'dotabyss',
+      characterName: (item) => item.name,
+      showToast: (message) => toasts.push(message),
+      submitTask: async (...args) => submissions.push(args),
+    })
+    await downloadCharacter('story')
+    await downloadCharacter('r18')
+    return { submissions, toasts }
+  }
+
+  assert.deepEqual(await runDownload(playable), {
+    submissions: [],
+    toasts: ['Alice的剧情已全部下载。', 'Alice的 R18 剧情已全部下载。'],
+  })
+  assert.deepEqual(await runDownload(empty), {
+    submissions: [],
+    toasts: ['Bob没有可下载的剧情。', 'Bob没有可下载的剧情。'],
+  })
+})
+
+test('页面:角色筛选与卡片摘要按实际下载状态显示', () => {
+  assert.match(js, /label: '有语音资源', test: \(character\) => rosterVoiceInfo\(character\)\.downloadable/u)
+  assert.match(js, /const voiceDownloadable = archive\.characters\.filter\(\(character\) => rosterVoiceInfo\(character\)\.downloadable\)\.length/u)
+  assert.match(js, /已下载 \$\{voices\} 条语音 · \$\{voiceDownloadable\} 名可下载语音/u)
+  assert.match(js, /resources\.filter\(\(resource\) => !resource\.complete\)/u)
+  assert.match(js, /Number\(right\.label === '语音'\) - Number\(left\.label === '语音'\)/u)
+  assert.match(js, /complete: voice\.available/u)
+  assert.match(js, /pending: !voice\.available && voice\.downloadable/u)
+  assert.match(js, /const r18Stories = character\.stories\.filter\(isR18Story\)/u)
+  assert.match(js, /row\.dataset\.state = resource\.ok \? 'ok' : \(resource\.pending \? 'pending' : 'none'\)/u)
+  assert.match(css, /\.pa-res-row\[data-state="pending"\]/u)
+  assert.match(css, /\.pa-card-res\[data-summary-state="pending"\]/u)
+  assert.match(js, /voice\.count === 0 && groups\.voice\.length > 0/u)
+  assert.match(js, /语音未下载，点击下载/u)
+  assert.match(js, /setStoryState\([\s\S]{0,50}dom\.dlStoryR18, r18Info,/u)
+})
+
+test('页面:分集列表区分画面缺失与仅音频未缓存', () => {
+  assert.match(js, /const AUDIO_MISSING_PREFIXES = Object\.freeze\(\['语音:', 'BGM:', '背景语音:', '音效:'\]\)/u)
+  assert.match(js, /function isAudioMissing\(item\)/u)
+  assert.match(js, /可播放 · 缺 ' \+ missingOther\.length \+ ' 项素材/u)
+  assert.match(js, /可播放 · 音频未缓存 ' \+ missingAudio\.length \+ ' 项/u)
+  assert.match(js, /missingAudio = story\.missing\.filter\(isAudioMissing\)/u)
+  assert.match(js, /button\.title = notices\.join\('；'\)/u)
+})
+
+test('页面:任务队列说明与重复范围冲突反馈明确', () => {
+  assert.match(html, /同一游戏的下载任务按提交顺序执行；可以继续新建，后来的任务会显示等待中。/u)
+  assert.match(html, /aria-describedby="paTaskSheetNote paTaskQueueNote"/u)
+  assert.match(js, /HTTP 409\\b/u)
+  assert.match(js, /相同范围的下载已在任务队列中，可在任务面板查看。/u)
+  assert.match(js, /openTasks\(\)[\s\S]{0,100}相同范围的下载已在任务队列中/u)
+})
+
+test('页面:下载完成后按 overlay 增量刷新,播放期间延后', () => {
+  assert.doesNotMatch(js, /window\.location\.reload\s*\(/u)
+  assert.match(js, /async function refreshCatalogFromOverlay\(\)/u)
+  assert.match(js, /mergeOverlayEntries\(library\.baseEntries, overlay\?\.entries\)/u)
+  assert.match(js, /library\.baseEntries = library\.index\.entries\.slice\(\)/u)
+
+  const checkViewReload = js.match(/function checkViewReload\(tasks\) \{[\s\S]*?\n\}/u)?.[0] ?? ''
+  assert.notEqual(checkViewReload, '')
+  assert.doesNotMatch(checkViewReload, /progress\.(?:done|waiting)/u)
+  const pending = new Set(['done', 'running', 'failed'])
+  const refreshes = []
+  const { checkViewReload: checkTasks } = extractLocalFunctions(['checkViewReload'], {
+    pendingViewTasks: pending,
+    pendingTaskProgress,
+    stopViewTaskPoll: () => {},
+    requestCatalogRefresh: () => refreshes.push('soft'),
+  })
+  checkTasks([
+    { id: 'done', state: 'done' },
+    { id: 'running', state: 'running' },
+    { id: 'failed', state: 'failed' },
+  ])
+  assert.deepEqual(refreshes, ['soft'])
+  assert.deepEqual([...pending], ['running'])
+  checkTasks([
+    { id: 'running', state: 'running' },
+  ])
+  assert.deepEqual(refreshes, ['soft'])
+  assert.deepEqual([...pending], ['running'])
+
+  assert.match(js, /function deferCatalogRefresh\(\) \{[\s\S]{0,160}pendingCatalogRefresh = true/u)
+  assert.match(js, /isBusy: \(\) => status === 'playing' \|\| status === 'ready' \|\| status === 'loading'/u)
+  assert.match(js, /function isViewPlayerBusy\(\) \{\s*return Boolean\(storyPlayer\?\.isBusy\?\.\(\) \|\| charPlayer\?\.isBusy\?\.\(\)\)/u)
+  assert.match(js, /function requestCatalogRefresh\(\) \{\s*if \(isViewPlayerBusy\(\)\) \{\s*deferCatalogRefresh\(\)/u)
+  assert.match(js, /if \(pendingCatalogRefresh\) resumePendingCatalogRefresh\(\)/u)
+})
+
+test('页面:不加载远端资源,不自带内联样式或脚本', () => {
+  assert.doesNotMatch(html, /https?:\/\//u)
+  assert.doesNotMatch(html, /<style[\s>]/iu)
+  assert.doesNotMatch(html, /\sstyle=/iu)
+  assert.doesNotMatch(css, /@import/iu)
+  assert.doesNotMatch(css, /url\(\s*['"]?(?:https?:)?\/\//iu)
+  assert.doesNotMatch(js, /innerHTML/u)
+  assert.doesNotMatch(js, /document\.write/u)
+  assert.doesNotMatch(js, /eval\(/u)
+})
+
+test('页面:Spine runtime 使用先于模块脚本的同源本地脚本', () => {
+  const runtimeAt = html.indexOf('<script src="/vendor/spine41/spine-webgl.js"></script>')
+  const moduleAt = html.indexOf('<script type="module" src="./page.js"></script>')
+  assert.notEqual(runtimeAt, -1)
+  assert.ok(moduleAt > runtimeAt)
+  assert.equal([...html.matchAll(/<script\s+[^>]*src="\/vendor\/spine(?:41)?\/spine-webgl\.js"/gu)].length, 1)
+  assert.doesNotMatch(html, /src="\/vendor\/spine\/spine-webgl\.js"/u)
+  assert.doesNotMatch(html, /<script\s+[^>]*src="https?:\/\//iu)
+})
+
+test('页面:模块只引用同源相对文件,不直连外部地址', () => {
+  for (const match of js.matchAll(/from\s+['"]([^'"]+)['"]/gu)) {
+    assert.match(match[1], /^\.\.?\//u, match[1])
+  }
+  assert.doesNotMatch(js, /fetch\(\s*['"]https?:/u)
+  assert.doesNotMatch(js, /new\s+WebSocket|EventSource/u)
+})
+
+test('角色鉴赏:只保留立绘、语音与剧情三个页签,不再加载 Live2D', () => {
+  assert.match(gallery, /\{ key: 'art', label: '立绘'/u)
+  assert.match(gallery, /\{ key: 'voice', label: '语音'/u)
+  assert.match(gallery, /\{ key: 'story', label: '剧情'/u)
+  assert.doesNotMatch(gallery, /key: 'live'/u)
+  assert.doesNotMatch(gallery, /LiveStage|Live2D|live2dPixelBudget/u)
+})
+
+test('批量下载:四种分类,仅 R18 是剧情子项,剧情与仅 R18 合并为一个任务', () => {
+  for (const [id, label] of [['sprites', '立绘'], ['voice', '语音'], ['story', '剧情'], ['r18', '仅 R18']]) {
+    assert.match(js, new RegExp(`id: '${id}',[\\s\\S]{0,40}?label: '${label}'`, 'u'))
+  }
+  assert.match(js, /id: 'r18',[\s\S]{0,80}?parent: 'story'/u)
+  assert.match(js, /仅 R18 是剧情下的子项/u)
+  assert.match(js, /角色剧情及其引用素材（含日常与 R18）/u)
+  assert.match(js, /只取角色剧情中的 R18 部分/u)
+  assert.doesNotMatch(js, /酒馆/u)
+  assert.match(js, /allow_version_change: true,\s*story_keys:\s*uniqueStoryKeys/u)
+  assert.match(js, /stories\.story\.length \+ stories\.r18\.length/u)
+  assert.match(js, /storyKeys\.push\(\.\.\.stories\.story, \.\.\.stories\.r18\)/u)
+  assert.match(js, /categories\.includes\('story'\)/u)
+  assert.match(js, /categories\.includes\('r18'\)/u)
+  assert.match(js, /taskCount: \(picks\) => batchPayloads\(picks\)\.length/u)
+  assert.match(js, /剧情与仅 R18.*一个任务/u)
+})
+
+test('页面:图片有替代文本与尺寸,舞台与控件有可读标签', () => {
+  for (const [tag] of html.matchAll(/<img\b[^>]*>/gu)) {
+    assert.match(tag, /alt="/u, tag)
+    assert.match(tag, /width="\d+"/u, tag)
+    assert.match(tag, /height="\d+"/u, tag)
+  }
+  for (const role of ['prev', 'play', 'next', 'stop', 'fullscreen']) {
+    assert.match(html, new RegExp(`data-role="${role}"[^>]*aria-label="`, 'u'), role)
+  }
+  assert.match(html, /id="paAlert"[^>]*role="alert"/u)
+  assert.match(html, /id="paNavNote"[^>]*role="status"/u)
+})
+
+test('页面:剧情网格保留,角色详情改用顶部角色条与加宽媒体区', () => {
+  assert.match(html, /class="pa-story-main"[\s\S]{0,500}id="paStoryPlayer"[\s\S]{0,500}class="pa-episodes/u)
+  assert.match(html, /class="pa-charstrip"/u)
+  assert.match(html, /class="pa-switchbar"[\s\S]{0,160}id="paPrevChar"/u)
+  assert.match(html, /class="pa-switchbar"[\s\S]{0,1800}id="paSwitchPop"/u)
+  assert.match(html, /id="paSwitchBtn"/u)
+  assert.match(html, /id="paNextChar"/u)
+  assert.match(html, /id="paSwitchMeta"/u)
+  assert.doesNotMatch(html, /pa-switchrail|paDetailDrawerToggle|paDetailDrawer/u)
+  assert.match(css, /--pa-max:\s*1240px/u)
+  assert.match(css, /\.pa-story-body\s*\{[^}]*grid-template-columns:\s*clamp\(190px,\s*21vw,\s*248px\)\s+minmax\(0,\s*1fr\)/u)
+  assert.match(css, /\.pa-story-main\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+clamp\(190px,\s*19vw,\s*228px\)/u)
+  assert.match(css, /\.pa-gallery-art\s*\{[^}]*minmax\(216px,\s*300px\)/u)
+  assert.match(css, /\.pa-charstrip\s*\{[^}]*position:\s*sticky/u)
+  assert.match(css, /\.pa-switch-pop\s*\{[^}]*width:\s*min\(420px,\s*calc\(100vw\s*-\s*24px\)\)/u)
+  assert.doesNotMatch(css, /\.pa-switchrail|padding-left:\s*276px/u)
+  assert.match(css, /--pa-stage-h:\s*clamp\(420px,\s*60vh,\s*640px\)/u)
+  assert.match(css, /\.pa-gallery-story\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+clamp\(230px,\s*22vw,\s*300px\)/u)
+  const mobileStage = [...css.matchAll(/\.pa-media-col \.pa-media-stage\s*\{([^}]+)\}/gu)].at(-1)?.[1] ?? ''
+  assert.match(mobileStage, /aspect-ratio:\s*3\s*\/\s*4/u)
+  assert.match(mobileStage, /max-height:\s*min\(78vh,\s*560px\)/u)
+  assert.match(css, /\.pa-grid\s*\{[^}]*minmax\(146px,\s*1fr\)/u)
+  assert.match(js, /getElementById\('paUpdateDock'\)/u)
+  assert.match(js, /onTasks:\s*openTasks/u)
+  assert.match(js, /task\.game === GAME/u)
+  assert.match(js, /event\.target\.closest\('\.pa-switchbar'\)/u)
+  assert.doesNotMatch(js, /paDetailDrawerToggle|paDetailDrawer|setDrawerCollapsed/u)
+  assert.match(js, /updateHost\.hidden = name === 'character'/u)
+  assert.match(js, /el\('span', 'pa-ep-state'/u)
+  assert.match(js, /el\('span', 'pa-card-res'\)/u)
+})
+
+test('样式:舞台立绘按原始比例取宽,不被容器压扁', () => {
+  assert.match(css, /\.pa-cast-item\s*\{[^}]*width:\s*max-content/u)
+  assert.match(css, /\.pa-cast-img\s*\{[^}]*max-width:\s*none/u)
+  assert.match(css, /\.pa-cast-img\s*\{[^}]*object-fit:\s*contain/u)
+})
+
+test('样式:尊重减少动态效果偏好,并提供键盘焦点', () => {
+  assert.match(css, /prefers-reduced-motion:\s*reduce/u)
+  assert.match(css, /:focus-visible/u)
+  assert.doesNotMatch(css, /outline:\s*none/u)
+  assert.match(css, /aspect-ratio:\s*16\s*\/\s*9/u)
+  assert.match(css, /\.pa-player:fullscreen/u)
+})
+
+test('页面:去掉无信息量的装饰文本', () => {
+  for (const mark of ['DOT ABYSS', 'STORY ARCHIVE', 'CHARACTER ARCHIVE', 'Command Tape', '像素舞台']) {
+    assert.doesNotMatch(html, new RegExp(mark, 'u'), mark)
+  }
+  for (const mark of ['pa-kicker', 'pa-tab-count', 'pa-detail-code', 'pa-detail-facts', 'pa-foot-mark',
+    'pa-stage-hint', 'pa-frame-note', 'pa-debug-kicker']) {
+    assert.doesNotMatch(html, new RegExp(mark, 'u'), mark)
+    assert.doesNotMatch(css, new RegExp('\\.' + mark, 'u'), mark)
+  }
+  for (const mark of ["textContent = '本机离线'", 'paDetailCode', 'paDetailFacts', 'paFootState', 'paCountStory', 'paChapterState']) {
+    assert.doesNotMatch(js, new RegExp(mark, 'u'), mark)
+  }
+  // 顶栏状态只在资料不完整或读取失败时出现。
+  assert.match(html, /id="paNavNote"[^>]*role="status"[^>]*hidden/u)
+  assert.match(js, /dom\.navNote\.hidden = !note/u)
+})
+
+test('页面:顶栏任务入口与更新坞折叠状态已接入', () => {
+  assert.match(html, /class="pa-tools-toggle"[^>]*id="paToolsToggle"/u)
+  assert.match(html, /class="pa-tool-btn"[^>]*id="paTasksBtn"/u)
+  assert.match(html, /id="paTaskCount"/u)
+  assert.match(html, /id="paNavNote"[^>]*role="status"[^>]*hidden/u)
+  const topbarStart = html.indexOf('class="pa-topbar')
+  const topbarEnd = html.indexOf('</div>\n  <p class="pa-local"', topbarStart)
+  const topbar = html.slice(topbarStart, topbarEnd)
+  assert.ok(topbar.indexOf('id="paToolsToggle"') < topbar.indexOf('id="paUpdateDock"'))
+  assert.ok(topbar.indexOf('id="paUpdateDock"') < topbar.indexOf('class="pa-topbar-actions"'))
+  assert.ok(topbar.indexOf('class="pa-topbar-actions"') < topbar.indexOf('id="paTasksBtn"'))
+  assert.match(css, /\.pa-topbar\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap[^}]*align-items:\s*center[^}]*gap:\s*8px\s+10px[^}]*margin:\s*0\s+0\s+14px[^}]*padding:\s*0/u)
+  assert.match(css, /\.pa-update-host\s*\{[^}]*flex:\s*1\s+1\s+540px[^}]*min-width:\s*0[^}]*--gud-radius:\s*999px/u)
+  assert.match(css, /\.pa-topbar\s+\.gud-task-btn/u)
+  assert.match(css, /\[data-gud-key="mode:batch"\]/u)
+  assert.match(css, /\.pa-tools-toggle\s*\{/u)
+  assert.match(css, /\.pa-topbar\.is-collapsed\s*>\s*:not\(\.pa-tools-toggle\)/u)
+})
+
+test('页面:未导入资源时显示可操作空态,其他启动错误仍保留技术提示', () => {
+  assert.match(js, /class EmptyLibraryError extends Error/u)
+  assert.match(js, /error\.message === 'HTTP 404'/u)
+  assert.match(js, /if \(error instanceof EmptyLibraryError\) \{[\s\S]{0,120}renderEmptyLibrary\(\)/u)
+  assert.match(js, /本机还没有 DOTABYSS 资源，可以用「导入资源包」或「下载游戏资源」。/u)
+  assert.match(js, /dom\.storyStats\.textContent = '尚未导入资源'/u)
+  assert.match(js, /dom\.rosterStats\.textContent = '尚未导入资源'/u)
+  assert.match(js, /renderEmpty\(dom\.chapterList, '导入资源包后，这里会显示剧情。'\)/u)
+  assert.match(js, /renderEmpty\(dom\.storyEpList, '没有可列出的单集。'\)/u)
+  assert.match(js, /renderEmptyBlock\(dom\.storyPlayerHost, '还没有可播放的剧情。'\)/u)
+  assert.match(js, /emptyText\.textContent = '导入资源包后，这里会显示角色。'/u)
+  assert.match(js, /showAlert\('无法读取 DOTABYSS 剧情目录：' \+ message\)/u)
+  assert.match(js, /if \(!manifestGame\) throw new EmptyLibraryError\(\)/u)
+})
+
+test('页面:空库仍挂载更新坞并保留 import 深链', () => {
+  assert.match(js, /updateDock = mountGameUpdateDock\(/u)
+  assert.match(js, /onImport: openImport/u)
+  assert.match(js, /if \(await sessionReady && new URLSearchParams\(window\.location\.search\)\.get\('import'\) === '1'\) openImport\(\)/u)
+  assert.match(js, /function openImport\(\) \{[\s\S]{0,180}if \(!isLocal\) return/u)
+})
+
+test('页面:任务面板按游戏过滤并显示进度、错误、取消与更新重试', () => {
+  assert.match(js, /listTasks\(\)/u)
+  assert.match(js, /task\.game === GAME/u)
+  assert.match(js, /progress\.percent/u)
+  assert.match(js, /progress\.bytesDone[\s\S]{0,220}progress\.bytesTotal/u)
+  assert.match(js, /cancelTask\(task\.id\)/u)
+  assert.match(js, /确认取消/u)
+  assert.match(js, /retryTask\(task\)/u)
+  assert.match(js, /taskNavigation\(task, \{ archive, batchGroups \}\)/u)
+  assert.match(js, /storyState\.episode = target\.episodeIndex/u)
+  assert.match(js, /centerInList\(dom\.storyEpList/u)
+  assert.match(js, /taskRangeText\(task\)/u)
+  assert.match(js, /responseError\(response\)/u)
+  assert.match(js, /role', 'listitem'/u)
+  assert.match(html, /id="paTaskSheetBody"[^>]*role="list"/u)
+  assert.match(html, /id="paTaskSettingsForm"/u)
+  assert.match(html, /type="submit"[^>]*formnovalidate/u)
+  assert.match(js, /setAttribute\('aria-invalid', 'true'\)/u)
+  assert.match(css, /\.pa-task-input\[aria-invalid="true"\]/u)
+  assert.match(css, /\.pa-task-action\[data-confirmed="true"\]/u)
+  assert.match(js, /setInterval\(\(\) => \{[\s\S]{0,160}refreshTasks\(\)/u)
+  assert.match(js, /fetch\('\/api\/settings'/u)
+  assert.match(js, /downloadWorkers/u)
+  assert.match(js, /taskRetentionDays/u)
+  assert.match(css, /\.pa-task-sheet\s*\{/u)
+  assert.match(css, /overscroll-behavior:\s*contain/u)
+  assert.match(css, /@media\s*\(max-width:\s*640px\)[\s\S]{0,700}\.pa-task-sheet[\s\S]{0,400}bottom:\s*0/u)
+  assert.match(css, /env\(safe-area-inset-bottom\)/u)
+})
+
+test('角色剧情:按分类分组,不再按皮肤归属', () => {
+  assert.match(js, /groupStoriesBySeries\(character\.stories\)/u)
+  assert.match(js, /el\('span', 'pa-ep-group-name', group\.label\)/u)
+  assert.match(js, /el\('span', 'pa-ep-group-count'/u)
+  assert.match(css, /\.pa-ep-groups\s*\{/u)
+  assert.match(css, /\.pa-ep-group-head\s*\{/u)
+  // 剧情已按角色合并:行上不再标所属衣装,页面也不再统计每套皮肤的剧情条数。
+  assert.doesNotMatch(js, /pa-ep-skin/u)
+  assert.doesNotMatch(js, /skinStoryCounts|storyArtId/u)
+  assert.doesNotMatch(css, /\.pa-ep-skin/u)
+})
+
+test('角色详情:皮肤只作为额外立绘,不再有衣装分类', () => {
+  assert.doesNotMatch(html, /pa-outfit|paVariants|paOutfitCount|角色与衣装/u)
+  assert.doesNotMatch(css, /\.pa-outfit/u)
+  assert.doesNotMatch(js, /renderOutfits|syncOutfitChips|dom\.variants|套衣装/u)
+  assert.match(js, /portraitEntries\(character\.roster\?\.skins\)/u)
+  // 立绘面板按 TSKX 的媒体块排布:左舞台 + 右「立绘版本」列表,表情条压在舞台底部。
+  assert.match(gallery, /export function portraitEntries\(skins\)/u)
+  assert.match(gallery, /node\('aside', 'pa-media-side'\)/u)
+  assert.match(gallery, /node\('div', 'pa-portrait-variants'\)/u)
+  assert.match(gallery, /node\('span', 'pa-variant-state', '当前'\)/u)
+  assert.match(gallery, /node\('div', 'pa-face-bar'\)/u)
+  assert.match(gallery, /this\.selectPortrait\(0\)/u)
+  assert.doesNotMatch(gallery, /selectSkin|selectVariant|onSkin/u)
+  assert.match(css, /\.pa-media-side\s*\{/u)
+  assert.match(css, /\.pa-portrait-variants\s*\{/u)
+  assert.match(css, /\.pa-variant\[aria-pressed="true"\]/u)
+  assert.match(css, /\.pa-face-bar\s*\{/u)
+})
+
+test('语音面板:按 TSKX 的语音档案排布', () => {
+  assert.match(gallery, /node\('div', 'pa-voice-filters'\)/u)
+  assert.match(gallery, /node\('div', 'pa-voice-list'\)/u)
+  assert.match(gallery, /node\('h4', 'pa-voice-group-title'/u)
+  assert.match(gallery, /node\('div', 'pa-vrow'\)/u)
+  assert.match(gallery, /node\('span', 'pa-vrow-no'/u)
+  assert.match(gallery, /node\('span', 'pa-vrow-title'/u)
+  assert.match(gallery, /node\('span', 'pa-vrow-code'/u)
+  assert.match(gallery, /button\('pa-vrow-play'\)/u)
+  assert.match(gallery, /item\.dataset\.voiceFilter = chip\.id/u)
+  assert.match(css, /\.pa-voice-filters\s*\{/u)
+  assert.match(css, /\.pa-voice-grid\s*\{[^}]*repeat\(auto-fill,\s*minmax\(230px,\s*1fr\)\)/u)
+  assert.match(css, /\.pa-vrow\s*\{/u)
+  assert.match(css, /\.pa-vrow\.is-playing/u)
+  assert.doesNotMatch(gallery, /pa-voice-cue|pa-voice-groups/u)
+  assert.doesNotMatch(css, /\.pa-voice-cue|\.pa-voice-groups/u)
+})
+
+test('R18 封面:模型 id 由剧情键推导,渲染结果挂进行内槽位', () => {
+  assert.match(js, /storyCoverModel\(story\.key\)/u)
+  assert.match(js, /library\.live2d\?\.\[model\]/u)
+  assert.match(js, /covers\(\)\.mount\(slot, slot\.dataset\.coverModel\)/u)
+  assert.match(cover, /export class StoryCoverRenderer/u)
+  assert.match(cover, /toDataURL\('image\/jpeg'/u)
+  // 单个离屏舞台串行渲染,读完首帧就销毁模型,避免 WebGL 上下文与显存堆积。
+  assert.match(cover, /this\.tail = task/u)
+  assert.match(cover, /stage\.clearModel\(\)/u)
+  assert.match(css, /\.pa-ep-cover\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/u)
+  assert.match(css, /\.pa-cover-stage\s*\{/u)
+})
+
+test('角色卡:四类资源压成一行状态点,缺口另占一行摘要', () => {
+  assert.match(js, /rail\.dataset\.summary = /u)
+  assert.match(js, /rail\.dataset\.summaryState = /u)
+  assert.match(css, /\.pa-card-res\s*\{[^}]*grid-template-columns:\s*repeat\(4,/u)
+  assert.match(css, /\.pa-card-res::after\s*\{[^}]*content:\s*attr\(data-summary\)/u)
+})
+
+test('剧情分页:页码夹取与切片边界', () => {
+  assert.equal(STORY_CHAPTER_PAGE_SIZE, 6)
+  assert.equal(STORY_EPISODE_PAGE_SIZE, 8)
+  assert.equal(clampPage(0, 3), 1)
+  assert.equal(clampPage(9, 3), 3)
+  assert.equal(clampPage('2', 3), 2)
+  assert.equal(clampPage(Number.NaN, 3), 1)
+  assert.equal(clampPage(2, 0), 1)
+
+  const data = pageSlice(Array.from({ length: 21 }, (_, index) => index), 3, 8)
+  assert.deepEqual(data.items, [16, 17, 18, 19, 20])
+  assert.equal(data.page, 3)
+  assert.equal(data.totalPages, 3)
+  assert.equal(data.start, 16)
+  assert.equal(data.end, 21)
+  assert.equal(data.total, 21)
+
+  assert.deepEqual(pageSlice([], 5, 8), {
+    items: [], page: 1, totalPages: 1, start: 0, end: 0, total: 0,
+  })
+  assert.equal(pageSlice(null, 1, 8).total, 0)
+  assert.equal(pageSlice([1, 2], 1, 0).totalPages, 2)
+})
+
+test('剧情分页:固定 5 个页码槽位,首尾与当前页优先', () => {
+  assert.deepEqual(paginationSlots(1, 4), [1, 2, 3, 4])
+  assert.deepEqual(paginationSlots(2, 10), [1, 2, 3, PAGE_GAP, 10])
+  assert.deepEqual(paginationSlots(5, 10), [1, PAGE_GAP, 5, PAGE_GAP, 10])
+  assert.deepEqual(paginationSlots(9, 10), [1, PAGE_GAP, 8, 9, 10])
+  assert.deepEqual(paginationSlots(99, 10), [1, PAGE_GAP, 8, 9, 10])
+  assert.deepEqual(paginationSlots(1, 1), [1])
+})
+
+test('剧情分页:左右列表都挂分页容器,窄屏单集列表不再整段铺开', () => {
+  assert.match(html, /id="paChapterPagination"[^>]*aria-label="剧情章节分页"/u)
+  assert.match(html, /id="paStoryEpPagination"[^>]*aria-label="剧情单集分页"/u)
+  assert.match(js, /renderPagination\(dom\.chapterPagination, data, moveChapterPage\)/u)
+  assert.match(js, /renderPagination\(dom\.storyEpPagination, data, moveEpisodePage\)/u)
+  assert.match(js, /storyState\.chapterPage/u)
+  assert.match(js, /storyState\.episodePage/u)
+  assert.match(css, /\.pa-pagination\s*\{/u)
+  assert.match(css, /\.pa-chapter-pagination/u)
+  assert.match(css, /\.pa-ep-pagination/u)
+  assert.match(css, /\.pa-pagination\[hidden\]\s*\{\s*display:\s*none;\s*\}/u)
+  assert.match(css, /\.pa-pagination button\s*\{[^}]*width:\s*27px/u)
+  assert.match(css, /\.pa-story-main\s*\{[^}]*min-height:\s*0/u)
+  assert.doesNotMatch(css, /\.pa-ep-list\s*\{\s*max-height:\s*none;\s*overflow:\s*visible;\s*\}/u)
+})
+
+test('角色剧情:右栏高度跟随播放器,单列时恢复内容高度', () => {
+  assert.match(css, /\.pa-gallery-story\s*\{\s*align-items:\s*stretch;\s*\}/u)
+  assert.match(css, /\.pa-gallery-story > \.pa-episodes\s*\{[^}]*contain:\s*size/u)
+  assert.match(css, /\.pa-gallery-story > \.pa-episodes\s*\{[^}]*align-self:\s*auto;[^}]*max-height:\s*420px;[^}]*contain:\s*none/u)
+})

@@ -1,0 +1,8 @@
+{
+  "name": "liovault-plugin-dotabyss",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "python -B tests/prepare_viewer_core.py && node --test tests/viewer/*.test.mjs"
+  }
+}

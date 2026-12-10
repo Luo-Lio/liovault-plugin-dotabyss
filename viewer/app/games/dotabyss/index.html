@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f4f0f7">
+<meta name="description" content="像素深渊剧情与角色档案：按主线与支线浏览已编译剧情，按角色查看立绘、语音与分类整理的个人剧情。">
+<title>像素深渊 · 剧情与角色</title>
+<link rel="icon" href="../../assets/games/dotabyss/icon.ico">
+<script src="../../core/r18-early.js"></script>
+<script src="./theme.js"></script>
+<link rel="stylesheet" href="../../core/r18-mask.css">
+<link rel="stylesheet" href="../../core/notice.css">
+<link rel="stylesheet" href="./page.css">
+<link rel="stylesheet" href="./player.css">
+<link rel="stylesheet" href="../../core/game-update-dock.css">
+<link rel="stylesheet" href="../../core/batch-download.css">
+<link rel="stylesheet" href="../../core/resource-import.css">
+</head>
+<body>
+
+<a class="pa-skip" href="#paApp">跳到主要内容</a>
+
+<header class="pa-head">
+  <div class="pa-head-inner">
+    <a class="pa-back" href="/" aria-label="返回片库">
+      <svg class="od-icon ic-17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M15.5 10H4.5M9.2 5.3 4.5 10l4.7 4.7" />
+      </svg>
+      <span>片库</span>
+    </a>
+    <span class="pa-head-sep" aria-hidden="true"></span>
+    <a class="pa-brand" href="/dotabyss">
+      <span class="pa-brand-logo" aria-hidden="true"></span>
+      <span class="pa-brand-text">
+        <strong>像素深渊</strong>
+      </span>
+    </a>
+    <nav class="pa-tabs" aria-label="像素深渊模块">
+      <a class="pa-tab" href="#/story" data-pa-tab="story">剧情</a>
+      <a class="pa-tab" href="#/characters" data-pa-tab="characters">角色</a>
+    </nav>
+    <div class="pa-head-actions">
+      <div class="pa-switch-game">
+        <button class="pa-game-btn" id="gameSwitchBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="gameSwitchMenu" aria-label="切换到其他游戏">
+          <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.6" y="6" width="14.8" height="9.4" rx="2.4" />
+            <path d="M6.4 10.7h2M7.4 9.7v2M12.4 10.2h.02M14.2 11.6h.02" />
+          </svg>
+          <span>切换游戏</span>
+          <svg class="pa-caret" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5.8 8.2 10 12.4l4.2-4.2" />
+          </svg>
+        </button>
+        <div class="pa-game-menu" id="gameSwitchMenu" role="menu" aria-label="其他游戏" hidden>
+        </div>
+      </div>
+      <button class="pa-icon-btn pa-theme-btn" id="themeBtn" type="button" aria-pressed="false" aria-label="切换到深色">
+        <svg class="od-icon ic-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="3.4" />
+          <path d="M10 2.4v1.9M10 15.7v1.9M2.4 10h1.9M15.7 10h1.9M4.6 4.6l1.4 1.4M14 14l1.4 1.4M15.4 4.6L14 6M6 14l-1.4 1.4" />
+        </svg>
+        <svg class="od-icon ic-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15.6 12.4A6.2 6.2 0 0 1 7.6 4.4a6.2 6.2 0 1 0 8 8Z" />
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="pa-app" id="paApp" tabindex="-1">
+  <div class="pa-topbar is-collapsed">
+    <button class="pa-tools-toggle" id="paToolsToggle" type="button" aria-expanded="false" aria-controls="paUpdateDock paTopbarActions" data-state="idle">
+      <span class="pa-tools-toggle-dot" aria-hidden="true"></span>
+      <span class="pa-tools-toggle-text" id="paToolsToggleText">资源维护</span>
+      <svg class="od-icon ic-14 pa-tools-toggle-caret" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 7.4 10 12.6l5.2-5.2" /></svg>
+    </button>
+    <div class="pa-update-host" id="paUpdateDock" data-game="dotabyss"></div>
+    <div class="pa-topbar-actions" id="paTopbarActions" aria-label="页面工具">
+      <button class="pa-tool-btn" id="paBatchBtn" type="button" aria-haspopup="dialog">
+        <svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 3.2v9.2M6.4 9l3.6 3.6L13.6 9M4 16h12" />
+        </svg>
+        批量下载
+      </button>
+      <button class="pa-tool-btn" id="paTasksBtn" type="button" aria-haspopup="dialog" aria-controls="paTaskSheet" aria-expanded="false" aria-label="下载任务">
+        <svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 4h9l3 3v9H4zM7.4 10.2l1.8 1.8 3.4-3.6" />
+        </svg>
+        下载任务
+        <span class="pa-task-count" id="paTaskCount" aria-hidden="true" hidden>0</span>
+      </button>
+    </div>
+  </div>
+  <p class="pa-local" id="paNavNote" role="status" hidden></p>
+
+  <p class="pa-alert" id="paAlert" role="alert" hidden></p>
+
+  <!-- ===== 剧情 ===== -->
+  <section class="pa-view pa-story" id="paStory" aria-labelledby="paStoryTitle">
+    <header class="pa-page-head">
+      <div class="pa-page-head-copy">
+        <h1 id="paStoryTitle">剧情</h1>
+          <p class="pa-page-stats" id="paStoryStats" aria-live="polite">正在读取本机剧情目录…</p>
+      </div>
+    </header>
+
+    <div class="pa-story-mobile">
+      <button class="pa-picker" id="paChapterPicker" type="button" aria-haspopup="dialog" aria-controls="paChapterSheet" aria-expanded="false" aria-label="选择剧情章节">
+        <span class="pa-picker-text">
+          <span class="pa-picker-kicker" id="paPickerKicker">主线</span>
+          <span class="pa-picker-value" id="paPickerValue">读取章节…</span>
+        </span>
+        <span class="pa-picker-caret" aria-hidden="true">
+          <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5.8 8.2 10 12.4l4.2-4.2" />
+          </svg>
+        </span>
+      </button>
+      <div class="pa-seg pa-seg-mobile" role="group" aria-label="剧情分类">
+        <button type="button" data-pa-arc="main" aria-pressed="true">主线</button>
+        <button type="button" data-pa-arc="side" aria-pressed="false">支线</button>
+      </div>
+    </div>
+
+    <div class="pa-story-body">
+      <aside class="pa-chapter-panel" aria-label="剧情章节">
+        <div class="pa-seg" role="group" aria-label="剧情分类">
+          <button type="button" data-pa-arc="main" aria-pressed="true">主线</button>
+          <button type="button" data-pa-arc="side" aria-pressed="false">支线</button>
+        </div>
+        <label class="pa-search pa-chapter-search">
+          <span class="pa-search-icon" aria-hidden="true">
+            <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="9" cy="9" r="4.6" /><path d="M12.6 12.6 16.4 16.4" /></svg>
+          </span>
+          <input id="paChapterSearch" name="pa-chapter-search" type="search" placeholder="搜索章节…" aria-label="搜索剧情章节" autocomplete="off" spellcheck="false">
+        </label>
+        <ol class="pa-chapter-list" id="paChapterList"></ol>
+        <nav class="pa-pagination pa-chapter-pagination" id="paChapterPagination" aria-label="剧情章节分页" hidden></nav>
+        <div class="pa-chapter-foot">
+          <span id="paChapterFoot" aria-live="polite">—</span>
+        </div>
+      </aside>
+
+      <div class="pa-story-main">
+        <div class="pa-player-host" id="paStoryPlayer"></div>
+        <aside class="pa-episodes pa-panel" aria-live="polite">
+          <div class="pa-ep-head">
+            <div class="pa-ep-title">
+              <h3 id="paStoryEpHead">单集</h3>
+              <p class="pa-ep-sub" id="paStoryEpSub">读取本机剧情目录…</p>
+            </div>
+            <div class="pa-ep-side">
+              <span id="paStoryEpCount">—</span>
+              <button class="pa-ep-download" id="paChapterDownload" type="button" aria-label="下载当前章节的剧情素材" hidden>下载本章</button>
+            </div>
+          </div>
+          <ol class="pa-ep-list" id="paStoryEpList"></ol>
+          <nav class="pa-pagination pa-ep-pagination" id="paStoryEpPagination" aria-label="剧情单集分页" hidden></nav>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 角色 ===== -->
+  <section class="pa-view pa-characters" id="paCharacters" aria-labelledby="paCharsTitle" hidden>
+    <div id="paRoster">
+      <header class="pa-page-head">
+        <div class="pa-page-head-copy">
+          <h1 id="paCharsTitle">角色</h1>
+          <p class="pa-page-stats" id="paRosterStats" aria-live="polite">正在统计本机资源…</p>
+        </div>
+      </header>
+
+      <div class="pa-toolbar">
+        <label class="pa-search">
+          <span class="pa-search-icon" aria-hidden="true">
+            <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <circle cx="9" cy="9" r="4.6" />
+              <path d="M12.6 12.6 16.4 16.4" />
+            </svg>
+          </span>
+          <input id="paSearch" name="pa-search" type="search" placeholder="搜索编号、角色名或立绘名…" aria-label="搜索角色" autocomplete="off" spellcheck="false">
+        </label>
+
+        <div class="pa-toolbar-actions">
+          <button class="pa-sort" id="paSortDir" type="button" aria-label="当前按编号升序，点击切换排序">
+            <span class="pa-sort-key" id="paSortKey">编号</span>
+            <svg class="od-icon ic-14 pa-sort-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 4.2v11.6M5.8 11.6 10 15.8l4.2-4.2" />
+            </svg>
+            <span id="paSortDirLabel">升序</span>
+          </button>
+
+          <button class="pa-fav-toggle" id="paFavOnly" type="button" aria-pressed="false" aria-label="只看收藏">
+            <svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 2.6l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L2.8 7.9l5-.7z" />
+            </svg>
+            <span class="pa-fav-label">仅收藏</span>
+            <span id="paFavOnlyCount">0</span>
+          </button>
+
+          <button class="pa-filter-btn" id="paFilterBtn" type="button" aria-haspopup="dialog">
+            <svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+              <path d="M3 5.4h14M5.6 10h8.8M8.2 14.6h3.6" />
+            </svg>
+            筛选
+            <span class="pa-filter-count" id="paFilterCount" hidden>0</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="pa-inline-filters" id="paInlineFilters" aria-label="角色筛选"></div>
+
+      <p class="pa-results" id="paResults" aria-live="polite" hidden></p>
+      <div class="pa-grid" id="paRosterGrid" role="list" aria-label="按角色列出的本机档案"></div>
+      <div class="pa-empty-block" id="paRosterEmpty" hidden>
+        <p>没有匹配的角色。</p>
+        <button class="pa-link-btn" type="button" id="paResetFilters">清除筛选</button>
+      </div>
+    </div>
+
+    <div class="pa-char" id="paChar" hidden>
+      <div class="pa-charstrip">
+        <a class="pa-detail-back" href="#/characters">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15.5 10H4.5M9.2 5.3 4.5 10l4.7 4.7" />
+          </svg>
+          <span>角色档案</span>
+        </a>
+        <div class="pa-switchbar" role="group" aria-label="角色切换">
+          <button class="pa-switch-step" id="paPrevChar" type="button" aria-label="上一个角色">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M15.5 10H4.5M9.2 5.3 4.5 10l4.7 4.7" />
+            </svg>
+          </button>
+          <button class="pa-switch-main" id="paSwitchBtn" type="button" aria-label="切换角色" aria-haspopup="dialog" aria-expanded="false" aria-controls="paSwitchPop">
+            <span class="pa-switch-avatar" id="paSwitchAvatar" aria-hidden="true"><span class="pa-switch-mark">◆</span></span>
+            <strong class="pa-switch-name" id="paSwitchNow">—</strong>
+            <span class="pa-switch-meta" id="paSwitchMeta">#— · — 段剧情</span>
+            <svg class="pa-switch-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4.8 7.4 10 12.6l5.2-5.2" />
+            </svg>
+          </button>
+          <button class="pa-switch-step" id="paNextChar" type="button" aria-label="下一个角色">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4.5 10h11M10.8 5.3 15.5 10l-4.7-4.7" />
+            </svg>
+          </button>
+
+          <div class="pa-switch-pop" id="paSwitchPop" role="dialog" aria-label="选择角色" tabindex="-1" hidden>
+            <div class="pa-switch-pop-head">
+              <label class="pa-switch-search">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                  <circle cx="8.6" cy="8.6" r="4.7" />
+                  <path d="m12.2 12.2 3.4 3.4" />
+                </svg>
+                <input type="search" id="paSwitchSearch" name="pa-switch-search" placeholder="搜索编号或角色名…" autocomplete="off" spellcheck="false" aria-label="搜索角色">
+              </label>
+              <span class="pa-switch-count" id="paSwitchCount" role="status">— 名角色</span>
+            </div>
+            <div class="pa-switch-list" id="paSwitchList" role="listbox" aria-label="角色列表"></div>
+            <p class="pa-switch-empty" id="paSwitchEmpty" hidden>没有匹配的角色，换个编号或名称试试。</p>
+          </div>
+        </div>
+      </div>
+
+      <header class="pa-detail-head">
+        <div class="pa-detail-title">
+          <h2 id="paDetailName" tabindex="-1">读取角色…</h2>
+          <p class="pa-detail-sub" id="paDetailSub">正在读取本机目录</p>
+        </div>
+        <div class="pa-detail-actions">
+          <div class="pa-dl-cluster" id="paDetailDownloads" aria-label="单独下载该角色的素材">
+            <span class="pa-dl-label">单独下载</span>
+            <button class="pa-dl-btn" id="paDlSprites" type="button">立绘</button>
+            <button class="pa-dl-btn" id="paDlVoice" type="button">语音</button>
+            <button class="pa-dl-btn" id="paDlStory" type="button" aria-label="下载角色剧情" aria-haspopup="menu" aria-expanded="false" aria-controls="paDlStoryMenu">
+              剧情
+              <svg class="pa-dl-caret" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5.8 7.8 4.2 4.2 4.2-4.2" /></svg>
+            </button>
+            <div class="pa-dl-menu" id="paDlStoryMenu" role="menu" aria-label="角色剧情下载选项" hidden>
+              <button class="pa-dl-menu-item" id="paDlStoryAll" type="button" role="menuitem">整章剧情</button>
+              <button class="pa-dl-menu-item" id="paDlStoryR18" type="button" role="menuitem">仅 R18</button>
+            </div>
+          </div>
+          <button class="pa-fav" id="paDetailFav" type="button" aria-pressed="false" aria-label="收藏角色">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 2.6l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L2.8 7.9l5-.7z" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="pa-gallery-host" id="paCharBody"></div>
+    </div>
+  </section>
+</main>
+
+<footer class="pa-foot">
+  <div class="pa-foot-inner">
+    <span>官方标志与站点图标版权归 EXNOA LLC / Studio KUMASAN Inc.，仅用于本地演示。</span>
+  </div>
+</footer>
+
+<div class="pa-toast" id="paToast" role="status" aria-live="polite"></div>
+
+<div class="pa-sheet-scrim" id="paSheetScrim" hidden></div>
+<div class="pa-sheet pa-chapter-sheet" id="paChapterSheet" role="dialog" aria-modal="true" aria-labelledby="paChapterSheetTitle" aria-describedby="paChapterSheetNote" hidden>
+  <div class="pa-sheet-head">
+    <div>
+      <h2 id="paChapterSheetTitle">选择章节</h2>
+      <p class="pa-sheet-note" id="paChapterSheetNote">主线 · —</p>
+    </div>
+    <button class="pa-sheet-close" id="paChapterClose" type="button" aria-label="关闭章节选择">
+      <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+        <path d="M5.6 5.6 14.4 14.4M14.4 5.6 5.6 14.4" />
+      </svg>
+    </button>
+  </div>
+  <div class="pa-seg pa-sheet-seg" role="group" aria-label="剧情分类">
+    <button type="button" data-pa-arc="main" aria-pressed="true">主线</button>
+    <button type="button" data-pa-arc="side" aria-pressed="false">支线</button>
+  </div>
+  <div class="pa-sheet-body" id="paChapterSheetBody"></div>
+</div>
+
+<div class="pa-sheet-scrim" id="paFilterScrim" hidden></div>
+<div class="pa-sheet" id="paFilterSheet" role="dialog" aria-modal="true" aria-labelledby="paFilterTitle" hidden>
+  <div class="pa-sheet-head">
+    <h2 id="paFilterTitle">筛选角色</h2>
+    <button class="pa-sheet-close" id="paFilterClose" type="button" aria-label="关闭筛选">
+      <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+        <path d="M5.6 5.6 14.4 14.4M14.4 5.6 5.6 14.4" />
+      </svg>
+    </button>
+  </div>
+  <div class="pa-sheet-body" id="paFilterBody"></div>
+  <div class="pa-sheet-foot">
+    <button class="pa-btn pa-btn-ghost" id="paFilterReset" type="button">重置</button>
+    <button class="pa-btn pa-btn-solid" id="paFilterApply" type="button">查看角色</button>
+  </div>
+</div>
+
+<div class="pa-sheet-scrim" id="paTaskScrim" hidden></div>
+<div class="pa-sheet pa-task-sheet" id="paTaskSheet" role="dialog" aria-modal="true" aria-labelledby="paTaskSheetTitle" aria-describedby="paTaskSheetNote paTaskQueueNote" hidden>
+  <div class="pa-sheet-head">
+    <div>
+      <h2 id="paTaskSheetTitle">下载任务</h2>
+      <p class="pa-sheet-note" id="paTaskSheetNote">任务在本机服务后台执行，刷新页面不影响进行中的任务</p>
+      <p class="pa-sheet-note pa-task-queue-note" id="paTaskQueueNote">同一游戏的下载任务按提交顺序执行；可以继续新建，后来的任务会显示等待中。</p>
+    </div>
+    <button class="pa-sheet-close" id="paTaskClose" type="button" aria-label="关闭下载任务">
+      <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5.6 5.6 14.4 14.4M14.4 5.6 5.6 14.4" /></svg>
+    </button>
+  </div>
+  <section class="pa-task-settings" aria-label="下载任务设置">
+    <form class="pa-task-setting-grid" id="paTaskSettingsForm">
+      <div class="pa-task-setting">
+        <label for="paTaskWorkers">下载并发</label>
+        <span class="pa-task-setting-control">
+          <input class="pa-task-input" id="paTaskWorkers" name="downloadWorkers" type="number" min="1" max="32" step="1" inputmode="numeric" placeholder="16…" autocomplete="off" aria-describedby="paTaskSettingsHint">
+          <button class="pa-task-save" id="paTaskWorkersSave" type="submit" formnovalidate>保存并发</button>
+        </span>
+      </div>
+      <div class="pa-task-setting">
+        <label for="paTaskRetention">任务记录保留</label>
+        <select class="pa-task-input" id="paTaskRetention" name="taskRetentionDays" autocomplete="off" aria-describedby="paTaskSettingsHint">
+          <option value="3">3 天</option>
+          <option value="7" selected>7 天</option>
+          <option value="30">30 天</option>
+        </select>
+      </div>
+    </form>
+    <p class="pa-task-settings-hint" id="paTaskSettingsHint" role="status" aria-live="polite"></p>
+  </section>
+  <p class="pa-task-list-status" id="paTaskListStatus" role="status" aria-live="polite" hidden></p>
+  <div class="pa-task-list" id="paTaskSheetBody" role="list" aria-label="DOTABYSS 下载任务"></div>
+</div>
+
+<aside class="pa-debug" id="paDebug" aria-labelledby="paDebugTitle" hidden>
+  <header class="pa-debug-head">
+    <div class="pa-debug-head-text">
+      <h2 id="paDebugTitle">指令检查器</h2>
+    </div>
+    <button class="pa-debug-close" type="button" data-pa-debug-close aria-label="关闭指令检查器">
+      <svg class="od-icon ic-18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" /></svg>
+    </button>
+  </header>
+  <p class="pa-debug-meta" id="paDebugMeta" aria-live="polite">尚未载入剧情程序。</p>
+  <ol class="pa-debug-list" id="paDebugList"></ol>
+  <p class="pa-debug-foot" id="paDebugFoot" hidden></p>
+</aside>
+
+<template id="paPlayerTemplate">
+  <section class="pa-player pa-panel" data-player>
+    <div class="pa-player-top">
+      <span class="pa-player-tag" data-role="tag">—</span>
+      <h3 class="pa-player-title" data-role="title">未选择章节</h3>
+      <span class="pa-player-time" data-role="time">—</span>
+    </div>
+    <div class="pa-player-stage" data-role="stage-wrap">
+      <button class="pa-frame" type="button" data-role="stage" aria-label="剧情舞台，尚未选择章节">
+        <img class="pa-stage-bg" data-role="bg" alt="" width="1920" height="1080" hidden>
+        <span class="pa-cast" data-role="cast" aria-hidden="true"></span>
+        <span class="pa-cover pa-side-cover pa-stage-cover" data-role="cover" aria-hidden="true">
+          <span class="pa-cover-strata" data-role="cover-strata"></span>
+          <span class="pa-cover-cave"></span>
+          <span class="pa-cover-glint a"></span>
+          <span class="pa-cover-glint b"></span>
+          <span class="pa-cover-label" data-role="cover-label"></span>
+          <span class="pa-cover-no" data-role="cover-no">00</span>
+        </span>
+        <span class="pa-stage-idle" data-role="idle">
+          <span class="pa-play" aria-hidden="true">
+            <svg class="od-icon ic-22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" /></svg>
+          </span>
+        </span>
+        <span class="pa-stage-text" data-role="text" hidden>
+          <span class="pa-dialogue" data-role="dialogue" hidden>
+            <span class="pa-speaker" data-role="speaker"></span>
+            <span class="pa-line" data-role="line"></span>
+          </span>
+          <span class="pa-narration" data-role="narration" data-position="bottom" hidden></span>
+        </span>
+        <span class="pa-stage-status" data-role="status" hidden></span>
+        <span class="pa-corner tl" aria-hidden="true"></span>
+        <span class="pa-corner tr" aria-hidden="true"></span>
+        <span class="pa-corner bl" aria-hidden="true"></span>
+        <span class="pa-corner br" aria-hidden="true"></span>
+        <span class="pa-frame-depth" data-role="depth">—</span>
+      </button>
+    </div>
+    <p class="pa-player-notice" data-role="notice" aria-live="polite" hidden></p>
+    <div class="pa-controls">
+      <button class="pa-ctrl" type="button" data-role="prev" aria-label="上一句">
+        <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 5 7.5 10l5 5M6 5v10" /></svg>
+      </button>
+      <button class="pa-ctrl" type="button" data-role="play" aria-label="自动播放" aria-pressed="false">
+        <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M7 4.5v11l9-5.5z" /></svg>
+      </button>
+      <button class="pa-ctrl" type="button" data-role="next" aria-label="下一句">
+        <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 5l5 5-5 5M14 5v10" /></svg>
+      </button>
+      <span class="pa-track" aria-hidden="true"><i data-role="track"></i></span>
+      <span class="pa-clock" data-role="clock">— / —</span>
+      <button class="pa-ctrl" type="button" data-role="stop" aria-label="停止">
+        <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M6 6h8v8H6z" /></svg>
+      </button>
+      <button class="pa-ctrl" type="button" data-role="smooth" aria-label="流畅模式" aria-pressed="false">
+        <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 14.6a6.6 6.6 0 1 1 11.6 0" /><path d="M10 14.2 13.2 8.4" /><path d="M10 4.2v1.4M5.2 6.1l1 1M14.8 6.1l-1 1" /></svg>
+      </button>
+      <button class="pa-ctrl" type="button" data-role="debug" aria-label="指令检查器" aria-expanded="false" aria-controls="paDebug" hidden>
+        <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 5.5h11M4.5 10h11M4.5 14.5h6" /></svg>
+      </button>
+      <button class="pa-ctrl" type="button" data-role="fullscreen" aria-label="全屏">
+        <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 3.5h-4v4M12.5 3.5h4v4M7.5 16.5h-4v-4M12.5 16.5h4v-4" /></svg>
+      </button>
+    </div>
+  </section>
+</template>
+
+<noscript><p class="pa-noscript">浏览器未启用 JavaScript，当前无法读取本机资源库或播放剧情。</p></noscript>
+
+<script src="/vendor/spine41/spine-webgl.js"></script>
+<script type="module" src="./page.js"></script>
+
+</body>
+</html>

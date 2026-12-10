@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      # 发布前把 ref 固定到与插件兼容的主程序 tag。
+      LIOVAULT_ROOT: ${{ github.workspace }}/liovault/LioVault
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout LioVault
+        uses: actions/checkout@v4
+        with:
+          repository: Luo-Lio/liovault
+          path: liovault
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python dependencies
+        run: python -m pip install -r liovault/LioVault/requirements-dev.txt
+
+      - name: Run Python tests
+        run: python -B -m pytest
+
+      - name: Run viewer tests
+        run: npm test
+
+      - name: Build unsigned package
+        run: python -B liovault/LioVault/tools/build_plugin.py --plugin dotabyss --source dotabyss --viewer viewer/app/games/dotabyss --no-sign --out dist
+
+      - name: Check package layout
+        run: python -B -c "import json, zipfile; from pathlib import Path; v=json.loads(Path('dotabyss/plugin.json').read_text(encoding='utf-8'))['version']; z=zipfile.ZipFile('dist/dotabyss-'+v+'.zip'); names=z.namelist(); assert 'dotabyss/module.py' in names; assert 'viewer/app/games/dotabyss/index.html' in names; print(len(names), 'files')"
+
+      - name: Lint Python
+        run: python -m ruff check dotabyss tests conftest.py

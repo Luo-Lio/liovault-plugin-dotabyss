@@ -1,0 +1,152 @@
+import json
+
+from games.dotabyss.batch import expand_story_keys, story_keys_for_character
+
+
+def test_story_keys_for_character_filters_hmn_men_hmr_and_r18_only():
+    stories = [
+        {"key": "hmn_2", "series": "chara", "character_id": "12"},
+        {"key": "hmn_numeric", "series": "chara", "character_id": 12},
+        {"key": "men_1", "series": "home", "character_id": "12"},
+        {"key": "hmr_3", "series": "tavern", "character_id": "12"},
+        {"key": "hmr_1", "series": "tavern", "character_id": "12"},
+        {"key": "mas_4", "series": "main", "character_id": "12"},
+        {"key": "hmn_1", "series": "home", "character_id": "other"},
+        {"key": "hmr_3", "series": "tavern", "character_id": "12"},
+        None,
+        {"key": 4, "character_id": "12"},
+    ]
+
+    assert story_keys_for_character(stories, 12) == ["hmn_2", "hmr_1", "hmr_3", "men_1"]
+    assert story_keys_for_character(stories, 12, r18_only=True) == ["hmr_1", "hmr_3"]
+
+
+def test_story_keys_for_character_returns_empty_list_for_bad_input():
+    assert story_keys_for_character(None, 12) == []
+    assert story_keys_for_character([None, "bad", {}], 12) == []
+
+
+def test_expand_story_keys_maps_program_references_and_dependencies(tmp_path):
+    story_key = "hmr_10110100022"
+    stories_dir = tmp_path / "stories"
+    stories_dir.mkdir()
+    (stories_dir / f"{story_key}.json").write_text(json.dumps({
+        "commands": [
+            {
+                "resource_key": "Assets/Direct/prefab.prefab",
+                "voice": "assets/voice/vc_123_take.m4a",
+                "audio": "assets/audio/bgv_456_take.m4a",
+                "resource": "assets/music/bgm0024.ogg",
+                "model": "l2d_1001",
+                "nested": {"resource": "assets/sound/se5030001.wav"},
+            },
+            {
+                "op": "dotprefabload",
+                "args": ["fx", "Novel/VariantEffect/Unit100201000G/LeftSmorkEffect"],
+                "effect": "effects/deadbeef.json",
+            },
+        ],
+        "actors": [{"resource_key": "Assets/Stand/CharaStand.prefab"}],
+    }), encoding="utf-8")
+
+    entries = [
+        {"key": story_key, "kind": "story", "group": story_key},
+        {"key": "story-voice", "kind": "voice", "group": story_key},
+        {"key": "story-bgv", "kind": "bgv", "group": story_key + "_bgv"},
+        {"key": "wrong-story-bgv", "kind": "bgv", "group": story_key},
+        {"key": "wrong-story-voice", "kind": "voice", "group": story_key + "_bgv"},
+        {
+            "key": "Assets/Direct/prefab.prefab", "kind": "asset", "group": "direct",
+            "depends_on": ["dependency-one", "missing-dependency"],
+        },
+        {"key": "Assets/Stand/CharaStand.prefab", "kind": "charastand", "group": "stand"},
+        {"key": "voice-acb", "kind": "voice", "group": "voice_123"},
+        {"key": "unrelated-123", "kind": "other", "group": "asset_123"},
+        {"key": "bgv-acb", "kind": "bgv", "group": "ambience_456_bgv"},
+        {"key": "bgm-track", "kind": "bgm", "group": "bgm0024"},
+        {"key": "se-track", "kind": "se", "group": "se5030001"},
+        {"key": "live2d-model", "kind": "live2d", "group": "l2d_1001"},
+        {
+            "key": (
+                "Assets/Project/LazyAssets/General/Novel/VariantEffect/"
+                "Unit100201000G/LeftSmorkEffect.prefab"
+            ),
+            "kind": "effect",
+            "group": "novel-variant-effect",
+            "depends_on": ["effect-texture"],
+        },
+        {"key": "effect-texture", "kind": "texture", "group": "effect-dep"},
+        {"key": "dependency-one", "kind": "texture", "group": "dep1", "depends_on": ["dependency-two"]},
+        {"key": "dependency-two", "kind": "texture", "group": "dep2"},
+        None,
+        {"kind": "asset", "group": "malformed"},
+    ]
+
+    selected, missing = expand_story_keys(tmp_path, entries, [story_key])
+
+    assert selected == sorted({
+        story_key,
+        "story-voice",
+        "story-bgv",
+        "Assets/Direct/prefab.prefab",
+        "Assets/Stand/CharaStand.prefab",
+        "bgm-track",
+        "se-track",
+        "live2d-model",
+        (
+            "Assets/Project/LazyAssets/General/Novel/VariantEffect/"
+            "Unit100201000G/LeftSmorkEffect.prefab"
+        ),
+        "effect-texture",
+        "dependency-one",
+        "dependency-two",
+    })
+    # 只带本章匹配 kind 的语音组；不会误选相近组名或角色鉴赏语音。
+    assert "story-voice" in selected
+    assert "story-bgv" in selected
+    assert "wrong-story-bgv" not in selected
+    assert "wrong-story-voice" not in selected
+    assert "voice-acb" not in selected
+    assert "bgv-acb" not in selected
+    assert missing == []
+
+
+def test_expand_story_keys_adds_other_tavern_segment_scripts(tmp_path):
+    story_key = "hmr_10110100022"
+    stories_dir = tmp_path / "stories"
+    stories_dir.mkdir()
+    (stories_dir / f"{story_key}.json").write_text(
+        json.dumps({"commands": []}), encoding="utf-8"
+    )
+    entries = [
+        {"key": "hmr_10110100021", "kind": "story", "section": "story-script", "role": "text"},
+        {"key": story_key, "kind": "story", "section": "story-script", "role": "text"},
+        {"key": "hmr_10110100023", "kind": "story", "section": "story-script", "role": "text"},
+        {"key": "hmr_10110100031", "kind": "story", "section": "story-script", "role": "text"},
+    ]
+
+    selected, missing = expand_story_keys(tmp_path, entries, [story_key])
+
+    assert selected == sorted({
+        "hmr_10110100021",
+        "hmr_10110100022",
+        "hmr_10110100023",
+    })
+    assert missing == []
+
+
+def test_expand_story_keys_keeps_missing_story_keys_and_reports_bad_programs(tmp_path):
+    stories_dir = tmp_path / "stories"
+    stories_dir.mkdir()
+    (stories_dir / "hmn_bad.json").write_text("{bad json", encoding="utf-8")
+    (stories_dir / "hmr_shape.json").write_text("[]", encoding="utf-8")
+    entries = [None, "bad", {"group": "invalid-without-key"}]
+
+    selected, missing = expand_story_keys(
+        tmp_path,
+        entries,
+        ["hmr_missing", "hmn_bad", "hmr_shape", "hmr_missing"],
+    )
+
+    assert selected == ["hmn_bad", "hmr_missing", "hmr_shape"]
+    assert missing == ["hmn_bad", "hmr_missing", "hmr_shape"]

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "dotabyss",
+  "name": "像素深渊",
+  "catalog": {
+    "title": "像素深渊",
+    "tagline": "剧情放映厅",
+    "icon": "app/assets/games/dotabyss/icon.ico",
+    "cover": "cover-da",
+    "stats": ["剧情", "角色"],
+    "import": true,
+    "href": "/dotabyss"
+  }
+}

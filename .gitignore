@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+dist/
+dist-signed/
+node_modules/
+viewer/app/core/
+dotabyss/seed/
