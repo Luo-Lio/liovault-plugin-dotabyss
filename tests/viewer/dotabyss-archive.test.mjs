@@ -75,6 +75,95 @@ test('角色:新代际 roster 覆盖全部角色,剧情角色不在 roster 时�
   assert.equal(archive.stats.characters, 3)
 })
 
+test('角色:九位 art id 基础号归并皮肤、资源与剧情,无基角色的 art id 保持独立', () => {
+  const skin = (artId, label, variants) => ({
+    skin_id: null,
+    art_id: artId,
+    label,
+    order: 1,
+    variants,
+  })
+  const archive = buildArchive({
+    characters: [
+      { id: '111801000', name: 'フレア', portrait_key: '' },
+      { id: '111801001', name: 'フレア', portrait_key: 'icons/111801001' },
+      { id: '111901000', name: 'アクア', portrait_key: 'icons/111901000' },
+      { id: '111901001', name: 'アクア', portrait_key: 'icons/111901001' },
+    ],
+    roster: [
+      {
+        id: '111801000', name: '角色 111801000', art_id: '111801000',
+        skins: [skin('111801000', '基本', {
+          G: { art_id: '111801000G', key: 'stand/111801000G', image: null, scene: null, icon: null },
+          X: { art_id: '111801000X', key: 'stand/111801000X', image: null, scene: null, icon: null },
+        })],
+        live2d: [{ id: 'l2d_11180100001', path: 'live2d/11180100001.json' }],
+        live2dGroups: ['l2d_11180100002'],
+        voiceGroups: ['outv_111801000'],
+        voice: null,
+      },
+      {
+        id: '111801001', name: 'フレア', art_id: '111801001',
+        skins: [skin('111801001', '基本', {
+          G: { art_id: '111801001G', key: 'stand/111801001G', image: null, scene: null, icon: null },
+        })],
+        live2d: [{ id: 'l2d_11180100001', path: 'live2d/duplicate.json' }, { id: 'l2d_11180100101', path: 'live2d/11180100101.json' }],
+        live2dGroups: ['l2d_11180100102', 'l2d_11180100002'],
+        voiceGroups: ['outv_111801001', 'outv_111801000'],
+        voice: { path: 'voices/111801001.json', count: 1 },
+      },
+      {
+        id: '111901000', name: 'アクア', art_id: '111901000',
+        skins: [skin('111901000', '基本', {
+          G: { art_id: '111901000G', key: 'stand/111901000G', image: null, scene: null, icon: null },
+        })],
+        live2d: [], live2dGroups: [], voiceGroups: [], voice: null,
+      },
+      {
+        id: '111901001', name: 'アクア', art_id: '111901001',
+        skins: [skin('111901001', '基本', {
+          G: { art_id: '111901001G', key: 'stand/111901001G', image: null, scene: null, icon: null },
+        })],
+        live2d: [], live2dGroups: [], voiceGroups: [], voice: null,
+      },
+      {
+        id: '116501001', name: '角色 116501001', art_id: '116501001',
+        skins: [skin('116501001', '基本', {
+          G: { art_id: '116501001G', key: 'stand/116501001G', image: null, scene: null, icon: null },
+        })],
+        live2d: [], live2dGroups: [], voiceGroups: [], voice: null,
+      },
+    ],
+    stories: [
+      story('hmr_11180100012', 'tavern', 'フレア基础剧情', '111801000', true),
+      story('hmr_11180100112', 'tavern', 'フレア皮肤剧情', '111801001'),
+      story('hmr_11190100112', 'tavern', 'アクア皮肤剧情', '111901001'),
+    ],
+  })
+
+  assert.equal(archive.stats.characters, 3)
+  assert.deepEqual(archive.characters.map((character) => character.id), [
+    '111801000', '111901000', '116501001',
+  ])
+  const flare = archive.characters[0]
+  assert.equal(flare.name, 'フレア')
+  assert.equal(flare.portrait_key, 'icons/111801001')
+  assert.deepEqual(flare.roster.skins.map((item) => item.art_id), ['111801000', '111801001'])
+  assert.equal(flare.roster.skins[1].label, '皮肤 1')
+  assert.deepEqual(flare.stories.map((item) => item.key), [
+    'hmr_11180100012', 'hmr_11180100112',
+  ])
+  assert.equal(flare.playable, 1)
+  assert.deepEqual(flare.roster.live2d.map((item) => item.id), [
+    'l2d_11180100001', 'l2d_11180100101',
+  ])
+  assert.deepEqual(flare.roster.live2dGroups, ['l2d_11180100002', 'l2d_11180100102'])
+  assert.deepEqual(flare.roster.voiceGroups, ['outv_111801000', 'outv_111801001'])
+  assert.equal(flare.roster.voice.path, 'voices/111801001.json')
+  assert.equal(archive.characters[1].stories[0].character_id, '111901001')
+  assert.equal(archive.characters[2].id, '116501001')
+})
+
 test('角色:没有 roster 的旧目录沿用 characters 顺序', () => {
   const archive = buildArchive(catalog())
   assert.deepEqual(archive.characters.map((item) => item.id), ['1001', '1002'])

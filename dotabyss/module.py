@@ -1181,6 +1181,9 @@ class DotabyssModule:
         )
         _attach_voice_groups(supplemented, voice_groups_by_art)
         _attach_live2d_groups(supplemented, _catalog_live2d_groups(self.catalog))
+        _attach_official_voice_documents(
+            supplemented, index_entries, root, identity, voice_payloads
+        )
         if metadata_source == "master_data" and supplemented != roster:
             metadata_source = "official_catalog"
         roster = supplemented
@@ -1218,6 +1221,39 @@ class DotabyssModule:
             }
             if not chapter_filter:
                 chapter_filter = None
+            else:
+                # 局部更新也要补进官方目录新登记、但上一代目录没有的章节；否则
+                # 基础资料更新只编译本次选中的键，新增占位章会被合并步骤遗漏。
+                previous_story_keys: set[str] = set()
+                previous_catalog = None
+                if previous is not None:
+                    try:
+                        previous_catalog = json.loads(
+                            previous["catalog.json"].decode("utf-8")
+                        )
+                    except (
+                        KeyError,
+                        AttributeError,
+                        UnicodeDecodeError,
+                        json.JSONDecodeError,
+                        TypeError,
+                        ValueError,
+                    ):
+                        pass
+                if isinstance(previous_catalog, dict):
+                    previous_stories = previous_catalog.get("stories")
+                    if isinstance(previous_stories, list):
+                        previous_story_keys = {
+                            str(item["key"])
+                            for item in previous_stories
+                            if isinstance(item, Mapping) and item.get("key")
+                        }
+                chapter_filter.update(
+                    unit_key
+                    for unit_key, sources in units
+                    if unit_key not in previous_story_keys
+                    and catalog_scripts.intersection((unit_key, *sources))
+                )
 
         for unit_key, sources in units:
             if (
@@ -3387,6 +3423,8 @@ def _merge_partial_derived(
 
     signatures: dict[tuple[str, str, str, int, int], str] = {}
     for key, (entry, _source) in chosen.items():
+        if entry.get("catalog"):
+            continue
         signature = _story_signature(entry)
         if signature is not None:
             signatures.setdefault(signature, key)
@@ -3396,6 +3434,11 @@ def _merge_partial_derived(
         # 上一代没有的章节：能播放的照旧加入；官方目录已登记但尚未下载的
         # 占位也要保留，否则基础资料更新会把新角色剧情重新藏起来。
         if not new.get("playable") and not new.get("catalog"):
+            continue
+        if new.get("catalog"):
+            # 官方目录中的每个脚本键都是独立章节；占位标题相同，不能用签名
+            # 把不同键误判成同一章。它们也不应成为后续真实章节的去重依据。
+            chosen[key] = (new, "current")
             continue
         signature = _story_signature(new)
         existing = signatures.get(signature) if signature is not None else None
@@ -3777,23 +3820,9 @@ def _character_roster(
         voice: dict[str, Any] | None = None
         cues = _voice_cues(voice_entry, root) if voice_entry is not None else []
         if cues:
-            document = {
-                "schema": identity["schema"],
-                "game": identity["game"],
-                "generation": identity["generation"],
-                "source": identity["source"],
-                "source_mode": identity["source_mode"],
-                "format": CHARACTER_VOICE_FORMAT,
-                "version": CHARACTER_VOICE_VERSION,
-                "character_id": str(character_id),
-                "name": name,
-                "art_id": base_art,
-                "groups": [
-                    {"id": group, "label": label}
-                    for group, label in CHARACTER_VOICE_GROUPS
-                ],
-                "cues": cues,
-            }
+            document = _character_voice_document(
+                identity, str(character_id), name, base_art, cues
+            )
             voice_path = f"{CHARACTER_VOICE_DIR}/{character_id}.json"
             payloads[voice_path] = _json_bytes(document)
             voice = {"path": voice_path, "count": len(cues)}
@@ -3808,6 +3837,81 @@ def _character_roster(
         })
     _attach_voice_groups(roster, voice_groups_by_art or {})
     return roster, payloads
+
+
+def _character_voice_document(
+    identity: Mapping[str, Any],
+    character_id: str,
+    name: str,
+    art_id: str,
+    cues: list[dict[str, str]],
+) -> dict[str, Any]:
+    """生成与主数据角色共用格式的角色语音文档。"""
+    return {
+        "schema": identity["schema"],
+        "game": identity["game"],
+        "generation": identity["generation"],
+        "source": identity["source"],
+        "source_mode": identity["source_mode"],
+        "format": CHARACTER_VOICE_FORMAT,
+        "version": CHARACTER_VOICE_VERSION,
+        "character_id": character_id,
+        "name": name or f"角色 {character_id}",
+        "art_id": art_id,
+        "groups": [
+            {"id": group, "label": label}
+            for group, label in CHARACTER_VOICE_GROUPS
+        ],
+        "cues": cues,
+    }
+
+
+def _attach_official_voice_documents(
+    roster: list[dict[str, Any]],
+    entries: list[Any],
+    root: Path,
+    identity: Mapping[str, Any],
+    payloads: dict[str, bytes],
+) -> None:
+    """只为主数据未登记、由官方目录补入的角色生成已下载语音文档。
+
+    已有正数语音计数的行保持原文档；仅当本代导出了可用 outv cue 时补齐空语音。
+
+    复杂度:
+        时间 O(条目数 + 角色数 + cue 数)，空间 O(角色数 + cue 数)。
+    """
+    voices = _voice_entries(entries, root)
+    for row in roster:
+        if not isinstance(row, dict):
+            continue
+        voice = row.get("voice")
+        if isinstance(voice, Mapping):
+            try:
+                count = int(voice.get("count") or 0)
+            except (TypeError, ValueError):
+                count = 0
+            if count > 0:
+                continue
+        identifier = str(row.get("id") or "")
+        art_id = str(row.get("art_id") or "")
+        if not identifier or not art_id:
+            continue
+        entry = voices.get(art_id)
+        if entry is None:
+            continue
+        cues = _voice_cues(entry, root)
+        if not cues:
+            continue
+        document = _character_voice_document(
+            identity,
+            identifier,
+            str(row.get("name") or ""),
+            art_id,
+            cues,
+        )
+        path = f"{CHARACTER_VOICE_DIR}/{identifier}.json"
+        payloads[path] = _json_bytes(document)
+        row["voice"] = {"path": path, "count": len(cues)}
 
 
 def _art_digits(value: str) -> str:

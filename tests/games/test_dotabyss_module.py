@@ -410,7 +410,7 @@ def test_merge_partial_derived_keeps_official_placeholder_story():
     def story(key, playable, catalog=None):
         row = {
             "key": key,
-            "title": f"剧情 {key}",
+            "title": "フレア的剧情" if catalog else f"剧情 {key}",
             "series": "tavern",
             "character_id": "111801001",
             "part": 1,
@@ -446,6 +446,7 @@ def test_merge_partial_derived_keeps_official_placeholder_story():
             "generation": "g0002",
             "stories": [
                 story("hmr_11180100112", False, catalog=True),
+                story("hmr_11180100113", False, catalog=True),
                 story("hmn_10999900001", False),
             ],
             "characters": [],
@@ -460,10 +461,84 @@ def test_merge_partial_derived_keeps_official_placeholder_story():
     merged = _merge_partial_derived(previous, current)
     rows = json.loads(merged["catalog.json"])["stories"]
 
-    # 官方目录登记的占位保留；没有官方标记的无文本空壳仍按旧口径丢弃。
-    assert [item["key"] for item in rows] == ["hmr_11180100112"]
-    assert rows[0]["playable"] is False
-    assert rows[0]["catalog"] is True
+    # 同签名的官方占位也分别保留；没有官方标记的无文本空壳仍按旧口径丢弃。
+    assert [item["key"] for item in rows] == [
+        "hmr_11180100112",
+        "hmr_11180100113",
+    ]
+    assert all(item["playable"] is False for item in rows)
+    assert all(item["catalog"] is True for item in rows)
+
+
+def test_merge_partial_derived_keeps_catalog_stories_with_same_signature():
+    """不同官方脚本键即使签名相同，也不能在局部合并时互相去重。"""
+    from games.dotabyss.module import _merge_partial_derived
+
+    def story(key, playable=True):
+        return {
+            "key": key,
+            "title": "フレア的剧情",
+            "series": "chara",
+            "character_id": "111801000",
+            "part": 1,
+            "parts": 1,
+            "playable": playable,
+            "catalog": True,
+            "blockers": [] if playable else ["缺少剧情脚本素材"],
+            "missing": [],
+            "warnings": [],
+            "ignored_count": 0,
+            "program_path": f"stories/{key}.json",
+        }
+
+    base = {
+        "schema": 1,
+        "game": "dotabyss",
+        "source": {"asset_version": "1", "catalog_hash": "a" * 64},
+        "source_mode": "official_cdn",
+    }
+    keys = [
+        "hmn_11180100001",
+        "hmn_11180100002",
+        "hmn_11180100003",
+        "men_11180100001",
+        "men_11180100002",
+        "men_11180100003",
+    ]
+    previous = {
+        "catalog.json": json.dumps({
+            **base,
+            "generation": "g0001",
+            "stories": [story(keys[0])],
+            "characters": [],
+            "roster": [],
+            "ui": None,
+            "live2d": {},
+        }, ensure_ascii=False).encode("utf-8"),
+        f"stories/{keys[0]}.json": b'{"events": [["m", "old"]]}',
+    }
+    current = {
+        "catalog.json": json.dumps({
+            **base,
+            "generation": "g0002",
+            "stories": [story(key) for key in keys],
+            "characters": [],
+            "roster": [],
+            "ui": None,
+            "live2d": {},
+        }, ensure_ascii=False).encode("utf-8"),
+        **{
+            f"stories/{key}.json": b'{"events": [["m", "new"]]}'
+            for key in keys
+        },
+    }
+
+    merged = _merge_partial_derived(previous, current)
+    rows = json.loads(merged["catalog.json"])["stories"]
+
+    assert {item["key"] for item in rows} == set(keys)
+    assert len(rows) == len(keys)
+    assert all(item["catalog"] is True for item in rows)
 
 
 def test_merge_partial_derived_keeps_new_skin_and_live2d_groups():
@@ -885,6 +960,104 @@ def test_build_derived_roster_includes_official_voice_groups(tmp_path):
     ]
 
 
+def test_attach_official_voice_documents_builds_cues_and_preserves_existing(tmp_path):
+    """官方角色的已下载 outv 语音生成文档，已有语音计数不被覆盖。"""
+    from games.dotabyss.module import _attach_official_voice_documents
+
+    art = "111801000"
+    voice_key = f"Assets/Sound/outv_{art}.acb"
+    cue_code = "vc_11180100001_001_01"
+    root = tmp_path / "generation"
+    entry = _write_index_file(
+        root,
+        voice_key,
+        "voice",
+        "audio",
+        f"assets/voice/x/{cue_code}.m4a",
+        b"audio",
+    )
+    roster = [
+        {
+            "id": art,
+            "name": "フレア",
+            "art_id": art,
+            "voice": None,
+        },
+        {
+            "id": "existing",
+            "name": "已有角色",
+            "art_id": art,
+            "voice": {"path": "voices/existing.json", "count": 5},
+        },
+    ]
+    identity = {
+        "schema": 1,
+        "game": "dotabyss",
+        "generation": "g0001",
+        "source": {"asset_version": "123", "catalog_hash": "a" * 64},
+        "source_mode": "offline_snapshot",
+    }
+    payloads = {}
+
+    _attach_official_voice_documents(roster, [entry], root, identity, payloads)
+
+    voice = json.loads(payloads[f"voices/{art}.json"])
+    assert roster[0]["voice"] == {"path": f"voices/{art}.json", "count": 1}
+    assert voice["character_id"] == art
+    assert voice["name"] == "フレア"
+    assert voice["cues"][0]["code"] == cue_code
+    assert roster[1]["voice"] == {"path": "voices/existing.json", "count": 5}
+
+
+def test_build_derived_generates_voice_document_for_official_character(tmp_path):
+    """官方目录新增角色已有 outv 音频时，整代派生结果包含语音文档。"""
+    from games.dotabyss import load_local_snapshot
+
+    art = "111801000"
+    unit_key = (
+        "Assets/Project/Project.Ingame.UnitResourceAsset/Resources/"
+        f"{art}G.asset"
+    )
+    voice_key = (
+        "Assets/Project/LazyAssets/General/Sound/Cri/WebGL/"
+        f"workunit_outgame_voice/charavoice/outv_{art}.acb"
+    )
+    catalog_dir, download_dir, bundle_dir = write_snapshot_files(
+        tmp_path,
+        catalog_raw=_catalog_with_keys([unit_key, voice_key]),
+        master_raw=pack_master_data(master_tables(include_story=False)),
+    )
+    _manifest, module = load_local_snapshot(
+        catalog_dir=catalog_dir,
+        bundle_cache_dir=bundle_dir,
+        download_cache_dir=download_dir,
+    )
+    generation_root = tmp_path / "generation"
+    voice_entry = _write_index_file(
+        generation_root,
+        voice_key,
+        "voice",
+        "audio",
+        "assets/voice/x/vc_11180100001_001_01.m4a",
+        b"audio",
+    )
+    index = GenerationIndex(
+        schema=1,
+        game="dotabyss",
+        generation="g0001",
+        source=SourceRef("123", "a" * 64),
+        entries=[voice_entry],
+    )
+
+    payloads = module.build_derived(index, generation_root)
+    catalog = json.loads(payloads["catalog.json"])
+    row = next(item for item in catalog["roster"] if item["id"] == art)
+
+    assert row["voice"] == {"path": f"voices/{art}.json", "count": 1}
+    document = json.loads(payloads[f"voices/{art}.json"])
+    assert document["cues"][0]["code"] == "vc_11180100001_001_01"
+
+
 def test_build_derived_roster_includes_official_assets_without_download(tmp_path):
     """官方目录里尚未下载的角色也要有卡片、立绘键、语音组与 Live2D 组。"""
     from games.dotabyss import load_local_snapshot
@@ -1079,6 +1252,115 @@ def test_build_derived_partial_chapters_only_compiles_requested_story(tmp_path):
     assert [story["key"] for story in catalog["stories"]] == [STORY_KEY]
     assert f"stories/{STORY_KEY}.json" in payloads
     assert f"stories/{second_key}.json" not in payloads
+
+
+def test_build_derived_partial_adds_new_official_catalog_stories(tmp_path):
+    """局部章节更新会编译上一代目录缺少的官方剧情单元。"""
+    from games.dotabyss import load_local_snapshot
+
+    story_keys = [
+        "men_11180100001",
+        "men_11180100002",
+        "men_11180100003",
+    ]
+    builder = BinaryCatalogBuilder()
+    asset_provider = "UnityEngine.ResourceManagement.ResourceProviders.BundledAssetProvider"
+    bundle_provider = "UnityEngine.ResourceManagement.ResourceProviders.AssetBundleProvider"
+    key_pairs = []
+    for position, key in enumerate(story_keys, start=1):
+        asset_name = f"story-asset-{position}"
+        bundle_location = f"story-bundle-{position}"
+        bundle = bundle_name(
+            "general-novel",
+            f"mainchara_{key}_{key}.txt",
+            f"{position:032x}",
+        )
+        record = builder.add_bundle_record(bundle, f"{position:032x}")
+        builder.add_location(
+            bundle_location,
+            bundle,
+            bundle,
+            bundle_provider,
+            "UnityEngine.ResourceManagement.ResourceProviders.IAssetBundleResource",
+            internal_id_value=record,
+        )
+        builder.add_location(
+            asset_name, key, key, asset_provider, "UnityEngine.TextAsset"
+        )
+        builder.set_dependencies(asset_name, [bundle_location])
+        builder.set_dependencies(bundle_location, [])
+        key_pairs.append((key, [asset_name]))
+    catalog_raw, _layout = builder.finish(key_pairs)
+    catalog_dir, download_dir, bundle_dir = write_snapshot_files(
+        tmp_path,
+        catalog_raw=catalog_raw,
+        master_raw=pack_master_data(master_tables(include_story=False)),
+    )
+    _manifest, module = load_local_snapshot(
+        catalog_dir=catalog_dir,
+        bundle_cache_dir=bundle_dir,
+        download_cache_dir=download_dir,
+    )
+    generation_root = tmp_path / "generation"
+    generation_root.mkdir()
+    entries = [
+        _write_index_file(
+            generation_root,
+            key,
+            "story",
+            "text",
+            f"scripts/{key}.txt",
+            b"message,Alice,Hello.,,,chara_1\n",
+        )
+        for key in story_keys
+    ]
+    index = GenerationIndex(
+        schema=1,
+        game="dotabyss",
+        generation="g0099",
+        source=SourceRef("15634", "c" * 64),
+        entries=entries,
+    )
+    previous_row = {
+        "key": story_keys[0],
+        "title": "旧章节",
+        "series": "home",
+        "character_id": "",
+        "part": 1,
+        "parts": 1,
+        "playable": True,
+        "catalog": True,
+        "blockers": [],
+        "missing": [],
+        "warnings": [],
+        "ignored_count": 0,
+        "program_path": f"stories/{story_keys[0]}.json",
+    }
+    previous = {
+        "catalog.json": json.dumps({
+            "schema": 1,
+            "game": "dotabyss",
+            "generation": "g0098",
+            "source": {"asset_version": "15633", "catalog_hash": "b" * 64},
+            "source_mode": "offline_snapshot",
+            "stories": [previous_row],
+            "characters": [],
+            "roster": [],
+            "ui": None,
+            "live2d": {},
+        }).encode("utf-8"),
+        f"stories/{story_keys[0]}.json": b'{"events": [["m", "old"]]}',
+    }
+    module._reuse_previous_derived = lambda _index, _root: previous
+
+    payloads = module.build_derived(
+        index, generation_root, partial=True, chapters=[story_keys[0]]
+    )
+    catalog = json.loads(payloads["catalog.json"])
+
+    assert {row["key"] for row in catalog["stories"]} == set(story_keys)
+    assert all(row["catalog"] is True for row in catalog["stories"])
+    assert all(f"stories/{key}.json" in payloads for key in story_keys)
 
 
 def _write_base_catalog(root, stories, roster):

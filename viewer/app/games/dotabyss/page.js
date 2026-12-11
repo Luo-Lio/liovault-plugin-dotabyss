@@ -44,6 +44,7 @@ import { showLaunchNoticeOnce } from '../../core/notice.js'
 import { currentDebugIndex, debugSummary, seekTargetFor } from './dotabyss-debug.js'
 import { readSmoothMode, writeSmoothMode } from '../../core/playback-settings.js'
 import { DotabyssPlayer, prefersNativeWindow } from './player.js'
+import { createPlayerFullscreen } from './player-fullscreen.js'
 import { HoldForward } from './hold-forward.js'
 import { CharacterGallery, portraitEntries, sortedSkins } from './character-gallery.js'
 import { StoryCoverRenderer } from './story-cover.js'
@@ -656,6 +657,12 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
   nodes.cast.hidden = true
   nodes.debug.hidden = !DEBUG_ENABLED
   nodes.smooth.setAttribute('aria-pressed', smoothMode ? 'true' : 'false')
+  const fullscreen = createPlayerFullscreen({
+    root: rootNode,
+    document,
+    body: document.body,
+    button: nodes.fullscreen,
+  })
 
   let queue = []
   let index = -1
@@ -779,10 +786,16 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
     nodes.notice.hidden = parts.length === 0
   }
 
-  /** @returns {void} 销毁播放内核并清空舞台画面与文本。 */
-  function resetVisuals() {
+  /** @returns {void} 退出影院态并销毁播放内核。 */
+  function destroyEngine() {
+    fullscreen.exit()
     player?.destroy()
     player = null
+  }
+
+  /** @returns {void} 销毁播放内核并清空舞台画面与文本。 */
+  function resetVisuals() {
+    destroyEngine()
     shown = 0
     windowNote = ''
     live2dNote = ''
@@ -920,7 +933,7 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
   async function restart() {
     if (!player) return
     if (mountedSmooth !== smoothMode) {
-      player.destroy()
+      destroyEngine()
       player = mountPlayer(program)
     }
     status = 'ready'
@@ -1049,7 +1062,7 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
     const line = player.engine.line
     const wasPlaying = status === 'playing'
     const mine = ++token
-    player.destroy()
+    destroyEngine()
     player = mountPlayer(program)
     status = 'ready'
     setStatus('')
@@ -1184,16 +1197,6 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
     void loadStory()
   }
 
-  /** @returns {Promise<void>} 切换全屏；整块播放器一起全屏，控件才不会随舞台消失。 */
-  async function toggleFullscreen() {
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen()
-      else await rootNode.requestFullscreen()
-    } catch {
-      showToast('当前环境不支持全屏。')
-    }
-  }
-
   nodes.stage.addEventListener('click', () => {
     if (!story) return
     if (status === 'blocked') {
@@ -1237,11 +1240,7 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
   nodes.next.addEventListener('click', advance)
   nodes.play.addEventListener('click', play)
   nodes.stop.addEventListener('click', stop)
-  nodes.fullscreen.addEventListener('click', () => void toggleFullscreen())
-  rootNode.addEventListener('fullscreenchange', () => {
-    const active = document.fullscreenElement === rootNode
-    nodes.fullscreen.setAttribute('aria-label', active ? '退出全屏' : '全屏')
-  })
+  nodes.fullscreen.addEventListener('click', () => { void fullscreen.toggle() })
 
   /**
    * 换一组单集。
@@ -1286,6 +1285,14 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
     /** 播放器占用中：正在播放、暂停在某一集或正在读取。软刷新会重建队列，必须避开这些状态。 */
     isBusy: () => status === 'playing' || status === 'ready' || status === 'loading',
     currentIndex: () => index,
+    exitFullscreen: () => fullscreen.exit(),
+    destroy() {
+      token += 1
+      startAuto = false
+      hold.destroy()
+      fullscreen.destroy()
+      destroyEngine()
+    },
   }
 
   nodes.smooth.addEventListener('click', () => { void toggleSmooth() })
@@ -2312,6 +2319,7 @@ function renderCharacter(id) {
   if (debugState.open && debugState.player === charPlayer) closeDebug(false)
   if (charPlayer) {
     charPlayer.stop()
+    charPlayer.destroy()
     charPlayer = null
   }
   charGallery?.destroy()
@@ -2955,6 +2963,7 @@ async function refreshCatalogFromOverlay() {
     // 新目录，而剧情位置由 key/title 恢复，找不到时由 restoreCatalogRefreshPosition 夹取。
     if (charPlayer) {
       charPlayer.stop()
+      charPlayer.destroy()
       charPlayer = null
     }
     charGallery?.destroy()
@@ -3305,6 +3314,7 @@ function keyboardPlayer() {
 /** @param {'story'|'roster'|'character'} name - 视图名。 @returns {void} */
 function showView(name) {
   const changed = currentView !== name
+  if (changed) void playerForView(currentView)?.exitFullscreen()
   if (currentView === 'character' && name !== 'character') {
     charGallery?.deactivate()
     charPlayer?.stop()

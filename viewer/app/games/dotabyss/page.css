@@ -651,7 +651,7 @@ html.is-theming * { transition-duration: var(--pa-t-theme); }
   width: 32px; height: 32px; flex: none;
   display: grid; place-items: center; border-radius: 8px;
   border: 1px solid transparent; background: transparent; color: var(--pa-stage-muted);
-  cursor: pointer;
+  cursor: pointer; touch-action: manipulation;
 }
 .pa-ctrl:hover { color: var(--pa-stage-ink); border-color: var(--pa-stage-line); background: rgba(255, 255, 255, .05); }
 .pa-ctrl:disabled { opacity: .38; cursor: not-allowed; }
@@ -666,15 +666,34 @@ html.is-theming * { transition-duration: var(--pa-t-theme); }
 .pa-track i { display: block; height: 100%; width: 0; background: var(--pa-magenta); transition: width 180ms ease; }
 .pa-clock { flex: none; font-family: var(--pa-mono); font-size: 10.5px; color: var(--pa-stage-muted); }
 
-.pa-player:fullscreen {
-  width: 100vw; height: 100vh;
+.pa-player:fullscreen,
+.pa-player.is-fullscreen,
+.pa-story-main > .pa-player-host .pa-player.is-fullscreen,
+.pa-gallery-story .pa-player.is-fullscreen {
+  width: 100vw; height: 100vh; height: 100dvh;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-  border: 0; background: var(--pa-stage);
+  border: 0; border-radius: 0; background: var(--pa-stage);
 }
-.pa-player:fullscreen .pa-player-top, .pa-player:fullscreen .pa-controls { background: var(--pa-stage-2); border-color: var(--pa-stage-line); }
-.pa-player:fullscreen .pa-player-title { color: var(--pa-stage-ink); }
-.pa-player:fullscreen .pa-player-stage { flex: 1 1 auto; min-height: 0; aspect-ratio: auto; }
-.pa-player:fullscreen .pa-frame { border: 0; }
+.pa-player.is-cinema,
+.pa-story-main > .pa-player-host .pa-player.is-cinema,
+.pa-gallery-story .pa-player.is-cinema {
+  position: fixed; inset: 0; z-index: 110;
+  width: 100vw; height: 100vh; height: 100dvh;
+}
+.pa-player:fullscreen .pa-player-top,
+.pa-player:fullscreen .pa-controls,
+.pa-player.is-fullscreen .pa-player-top,
+.pa-player.is-fullscreen .pa-controls { background: var(--pa-stage-2); border-color: var(--pa-stage-line); }
+.pa-player:fullscreen .pa-player-title,
+.pa-player.is-fullscreen .pa-player-title { color: var(--pa-stage-ink); }
+.pa-player:fullscreen .pa-player-stage,
+.pa-player.is-fullscreen .pa-player-stage,
+.pa-story-main > .pa-player-host .pa-player.is-fullscreen .pa-player-stage,
+.pa-gallery-story .pa-player.is-fullscreen .pa-player-stage {
+  flex: 1 1 auto; min-height: 0; aspect-ratio: 16 / 9;
+}
+.pa-player:fullscreen .pa-frame,
+.pa-player.is-fullscreen .pa-frame { border: 0; }
 
 /* 章节舞台的本地封面纹理（无素材时也能看出层级）。 */
 .pa-cover { position: relative; display: block; overflow: hidden; }
@@ -1741,9 +1760,9 @@ html.is-theming * { transition-duration: var(--pa-t-theme); }
   .pa-player-top { flex-wrap: wrap; gap: 5px 10px; }
   .pa-player-title { flex: 1 1 100%; order: 3; font-size: 14px; }
   .pa-clock { display: none; }
-  .pa-controls { gap: 4px; padding: 6px 8px; }
-  .pa-ctrl { width: 42px; height: 42px; }
-  .pa-controls [data-role="fullscreen"] { display: none; }
+  .pa-controls { gap: 2px; padding: 6px 4px; min-width: 0; }
+  .pa-ctrl { width: 42px; min-width: 32px; height: 42px; flex: 0 1 42px; }
+  .pa-track { min-width: 0; }
   .pa-ep { grid-template-columns: 30px minmax(0, 1fr) auto; gap: 8px; min-height: 52px; padding: 8px 9px; }
   .pa-ep.has-cover { grid-template-columns: 64px minmax(0, 1fr) auto; }
   .pa-ep-state { font-size: 8px; padding: 1px 5px; }

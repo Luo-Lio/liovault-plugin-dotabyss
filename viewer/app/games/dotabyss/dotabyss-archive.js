@@ -58,6 +58,76 @@ function playableCount(stories) {
   return stories.filter((story) => story.playable).length
 }
 
+/** @param {string} left - 左侧字符串。 @param {string} right - 右侧字符串。 @returns {number} 稳定的字符序比较结果。 */
+function compareText(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
+/** @param {unknown} value - 候选名字。 @returns {boolean} 是否为角色编号占位名。 */
+function isPlaceholderName(value) {
+  return typeof value !== 'string' || !value.trim() || /^角色 \d+$/u.test(value.trim())
+}
+
+/** @param {unknown} voice - 语音文档索引。 @returns {boolean} 是否为非空语音索引。 */
+function hasVoice(voice) {
+  return Boolean(voice && typeof voice === 'object' && Number(voice.count) > 0)
+}
+
+/** @param {string} id - 角色目录 id。 @param {Map<string, object>} rosterById - roster 行索引。 @returns {string} 家族基 id 或原 id。 */
+function rosterOwnerId(id, rosterById) {
+  if (!/^[0-9]{9}$/u.test(id) || id.endsWith('000')) return id
+  const base = id.slice(0, -3) + '000'
+  return rosterById.has(base) ? base : id
+}
+
+/** @param {object[]} members - 同一 roster 家族的成员行。 @param {object} base - 基角色行。 @returns {object} 合并后的 roster。 */
+function mergeRosterFamily(members, base) {
+  const orderedMembers = [...members].sort((left, right) => compareText(left.id, right.id))
+  const rows = [base, ...orderedMembers.filter((item) => item.id !== base.id)]
+  const skins = []
+  const skinsByArtId = new Map()
+  for (const row of rows) {
+    for (const skin of Array.isArray(row.skins) ? row.skins : []) {
+      const appended = row.id === base.id
+        ? skin
+        : { ...skin, label: '皮肤 ' + Number(row.id.slice(-3)) }
+      const artId = typeof skin?.art_id === 'string' ? skin.art_id : ''
+      if (artId && skinsByArtId.has(artId)) {
+        const existing = skinsByArtId.get(artId)
+        const merged = {
+          ...appended,
+          ...existing,
+          variants: { ...(appended.variants || {}), ...(existing.variants || {}) },
+        }
+        skins[skins.indexOf(existing)] = merged
+        skinsByArtId.set(artId, merged)
+        continue
+      }
+      if (artId) skinsByArtId.set(artId, appended)
+      skins.push(appended)
+    }
+  }
+
+  const live2dById = new Map()
+  for (const row of rows) {
+    for (const model of Array.isArray(row.live2d) ? row.live2d : []) {
+      if (model && typeof model.id === 'string' && !live2dById.has(model.id)) {
+        live2dById.set(model.id, model)
+      }
+    }
+  }
+  const live2d = [...live2dById.values()].sort((left, right) => compareText(left.id, right.id))
+  const live2dGroups = [...new Set(rows.flatMap((row) => Array.isArray(row.live2dGroups) ? row.live2dGroups : []))]
+    .sort(compareText)
+  const voiceGroups = [...new Set(rows.flatMap((row) => Array.isArray(row.voiceGroups) ? row.voiceGroups : []))]
+    .sort(compareText)
+  const voice = hasVoice(base.voice)
+    ? base.voice
+    : rows.slice(1).map((row) => row.voice).find(hasVoice) ?? base.voice ?? null
+
+  return { ...base, skins, live2d, live2dGroups, voiceGroups, voice }
+}
+
 /**
  * 把已校验的 DOTABYSS 目录整理成视图模型。
  *
@@ -84,32 +154,56 @@ export function buildArchive(catalog) {
   const main = groupStories(bySeries.get(MAIN_SERIES) ?? [])
   const side = groupStories(bySeries.get(SIDE_SERIES) ?? [])
 
+  const roster = Array.isArray(catalog.roster) ? catalog.roster : []
+  const rosterById = new Map(roster.map((item) => [item.id, item]))
+  const rosterFamilies = new Map()
+  for (const item of roster) {
+    const ownerId = rosterOwnerId(item.id, rosterById)
+    if (!rosterFamilies.has(ownerId)) rosterFamilies.set(ownerId, [])
+    rosterFamilies.get(ownerId).push(item)
+  }
+  const ownerForId = (id) => typeof id === 'string' ? rosterOwnerId(id, rosterById) : id
+
   const characterStories = new Map()
   for (const series of CHARACTER_SERIES) {
     for (const story of bySeries.get(series) ?? []) {
       if (!story.character_id) continue
-      if (!characterStories.has(story.character_id)) characterStories.set(story.character_id, [])
-      characterStories.get(story.character_id).push(story)
+      const ownerId = ownerForId(story.character_id)
+      if (!characterStories.has(ownerId)) characterStories.set(ownerId, [])
+      characterStories.get(ownerId).push(story)
     }
   }
 
   // 角色目录：新代际带 `roster`（主数据全部角色），旧代际退回 `characters`。
   // roster 里的角色可能有皮肤、语音而没有个人剧情；剧情角色若不在 roster 里
   // （旧目录或数据缺口）追加在后面，不能让它的章节从角色视图消失。
-  const roster = Array.isArray(catalog.roster) ? catalog.roster : []
   const legacyById = new Map(catalog.characters.map((character) => [character.id, character]))
   const rosterIds = new Set(roster.map((item) => item.id))
   const characterBase = roster.length > 0
-    ? roster.map((item) => ({
-      id: item.id,
-      name: item.name,
-      portrait_key: legacyById.get(item.id)?.portrait_key ?? '',
-      roster: item,
-    }))
+    ? roster.filter((item) => ownerForId(item.id) === item.id).map((item) => {
+      const members = rosterFamilies.get(item.id) ?? [item]
+      const orderedMembers = [...members].sort((left, right) => compareText(left.id, right.id))
+      const legacyMembers = catalog.characters.filter((character) => ownerForId(character.id) === item.id)
+      const candidates = [legacyById.get(item.id), ...orderedMembers, ...legacyMembers]
+      const name = isPlaceholderName(item.name)
+        ? candidates.find((candidate) => !isPlaceholderName(candidate?.name))?.name ?? item.name
+        : item.name
+      const portraitKey = legacyById.get(item.id)?.portrait_key
+        || legacyMembers.find((character) => character.portrait_key)?.portrait_key
+        || ''
+      return {
+        id: item.id,
+        name,
+        portrait_key: portraitKey,
+        roster: mergeRosterFamily(members, { ...item, name }),
+      }
+    })
     : catalog.characters.map((character) => ({ ...character, roster: null }))
   if (roster.length > 0) {
     for (const character of catalog.characters) {
-      if (!rosterIds.has(character.id)) characterBase.push({ ...character, roster: null })
+      if (!rosterIds.has(character.id) && ownerForId(character.id) === character.id) {
+        characterBase.push({ ...character, roster: null })
+      }
     }
   }
 
