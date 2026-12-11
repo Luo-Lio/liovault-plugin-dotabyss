@@ -442,12 +442,21 @@ function parseRoster(value) {
         }
         return group
       })
+    // 官方目录里已有、本机尚未导出的 Live2D 模型；下载入口按这些 id 分组。
+    const live2dGroups = item.live2dGroups === undefined
+      ? []
+      : list(item.live2dGroups, `roster[${index}].live2dGroups`).map((entry, modelIndex) => {
+        const modelId = text(entry, `roster[${index}].live2dGroups[${modelIndex}]`)
+        if (!/^l2d_[0-9]+$/u.test(modelId)) throw new Error('live2dGroups 模型 id 不合法: ' + modelId)
+        return modelId
+      })
     return {
       id,
       name: text(item.name, `roster[${index}].name`),
       art_id: artId,
       skins,
       live2d,
+      live2dGroups: [...new Set(live2dGroups)],
       voice: parseRosterVoice(item.voice, `roster[${index}].voice`),
       voiceGroups: [...new Set(voiceGroups)],
     }

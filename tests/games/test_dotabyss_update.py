@@ -523,13 +523,19 @@ def test_refresh_download_manifest_wraps_plugin_opener_for_cancel(tmp_path, monk
 def test_refresh_download_manifest_keeps_manifest_without_new_assets(tmp_path, monkeypatch):
     """公开目录无新增素材时返回已是最新，且不重写清单。"""
     from games.dotabyss import update as update_module
+    from games.dotabyss.module import MANIFEST_RULES_VERSION
 
     base_raw = _catalog_with_keys([VOICE_PC])
     catalog_dir = tmp_path / "catalog"
     catalog_dir.mkdir()
     (catalog_dir / "base.bin").write_bytes(base_raw)
     index_path = tmp_path / "dotabyss.download.json"
-    payload = json.dumps({"source_asset_version": "1", "catalog_file": "base.bin"})
+    payload = json.dumps({
+        "source_asset_version": "1",
+        "catalog_file": "base.bin",
+        "rules_version": MANIFEST_RULES_VERSION,
+        "entries": [],
+    })
     index_path.write_text(payload, encoding="utf-8")
     public_path = tmp_path / "public.bin"
     public_path.write_bytes(_catalog_with_keys([VOICE_WEBGL]))

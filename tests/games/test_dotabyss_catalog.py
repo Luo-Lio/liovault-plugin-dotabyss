@@ -304,6 +304,73 @@ def test_story_scripts_outside_masterdata_are_not_added_to_the_plan():
     assert all(entry.key != STORY_KEY for entry in plan.entries)
 
 
+def test_official_plan_includes_story_scripts_missing_from_stale_masterdata():
+    """官方更新不能拿落后的主数据过滤公开目录里的新剧情。"""
+    script_hash = hashlib.md5(b"new-story").hexdigest()
+    script_name = bundle_name("general-novel", f"{STORY_KEY}_{STORY_KEY}.txt", script_hash)
+    raw, _layout, _names = build_catalog(bundle_names=[script_name])
+    catalog = _api().parse_catalog(raw)
+    from games.dotabyss import DotabyssModule
+    from games.dotabyss.masterdata import MasterData
+
+    module = DotabyssModule(
+        catalog, master_data=MasterData({}), source_mode="official_cdn"
+    )
+    filtered = {
+        entry.key for entry in module.plan_dependencies(catalog).entries
+    }
+    official = {
+        entry.key
+        for entry in module.plan_dependencies(
+            catalog, include_unlisted_stories=True
+        ).entries
+    }
+
+    assert STORY_KEY not in filtered
+    assert STORY_KEY in official
+
+
+def test_official_supplement_keeps_new_story_outside_stale_masterdata(tmp_path):
+    """有本机基线时，公开补充目录里的新剧情仍要进清单。"""
+    from tests.games.dotabyss_fixtures import master_tables, pack_master_data
+
+    base_raw, _layout, _names = build_catalog()
+    script_hash = hashlib.md5(b"supplement-story").hexdigest()
+    public_raw, _public_layout, _public_names = build_catalog(
+        bundle_names=[
+            bundle_name(
+                "general-novel",
+                f"mainchara_{STORY_KEY}_{STORY_KEY}.txt",
+                script_hash,
+            )
+        ]
+    )
+    catalog_dir, download_dir, bundle_dir = write_snapshot_files(
+        tmp_path,
+        catalog_raw=base_raw,
+        master_raw=pack_master_data(master_tables(include_story=False)),
+    )
+    supplement = tmp_path / "catalog_15634.bin"
+    supplement.write_bytes(public_raw)
+
+    manifest, _module = _api().load_local_snapshot(
+        catalog_dir=catalog_dir,
+        bundle_cache_dir=bundle_dir,
+        download_cache_dir=download_dir,
+        source_mode="official_cdn",
+        cdn_base="https://base.invalid/",
+        supplement_catalog_path=supplement,
+        supplement_cdn_base="https://public.invalid/",
+        asset_version="15634",
+    )
+
+    entry = next(
+        (item for item in manifest["entries"] if item["key"] == STORY_KEY), None
+    )
+    assert entry is not None
+    assert entry["section"] == "story-script"
+
+
 @pytest.mark.parametrize("hint", ["men_1001.txt", "evs_1001_hmn_1001.txt", "evs_1001_evs_1002.txt", "not-script.bytes"])
 def test_nonmatching_bundle_hints_do_not_create_story_entries(hint):
     """非重复剧情键文件名不得被误分类成脚本 bundle。"""

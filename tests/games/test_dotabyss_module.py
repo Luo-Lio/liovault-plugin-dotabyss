@@ -13,6 +13,9 @@ from tests.games.dotabyss_fixtures import (
     PORTRAIT_KEY,
     STORY_KEY,
     BinaryCatalogBuilder,
+    build_catalog,
+    bundle_name,
+    master_tables,
     pack_master_data,
     write_snapshot_files,
 )
@@ -400,6 +403,171 @@ def test_merge_partial_derived_keeps_downloaded_voice():
     assert rows["1100003"]["name"] == "新角色"
 
 
+def test_merge_partial_derived_keeps_official_placeholder_story():
+    """局部下载合并时，官方目录新增但未下载的章节占位要保留。"""
+    from games.dotabyss.module import _merge_partial_derived
+
+    def story(key, playable, catalog=None):
+        row = {
+            "key": key,
+            "title": f"剧情 {key}",
+            "series": "tavern",
+            "character_id": "111801001",
+            "part": 1,
+            "parts": 1,
+            "playable": playable,
+            "blockers": [] if playable else ["缺少剧情脚本素材"],
+            "program_path": f"stories/{key}.json",
+        }
+        if catalog is not None:
+            row["catalog"] = catalog
+        return row
+
+    base = {
+        "schema": 1,
+        "game": "dotabyss",
+        "source": {"asset_version": "1", "catalog_hash": "a" * 64},
+        "source_mode": "official_cdn",
+    }
+    previous = {
+        "catalog.json": json.dumps({
+            **base,
+            "generation": "g0001",
+            "stories": [],
+            "characters": [],
+            "roster": [],
+            "ui": None,
+            "live2d": {},
+        }, ensure_ascii=False).encode("utf-8"),
+    }
+    current = {
+        "catalog.json": json.dumps({
+            **base,
+            "generation": "g0002",
+            "stories": [
+                story("hmr_11180100112", False, catalog=True),
+                story("hmn_10999900001", False),
+            ],
+            "characters": [],
+            "roster": [],
+            "ui": None,
+            "live2d": {},
+        }, ensure_ascii=False).encode("utf-8"),
+        "stories/hmr_11180100112.json": b'{"events": []}',
+        "stories/hmn_10999900001.json": b'{"events": []}',
+    }
+
+    merged = _merge_partial_derived(previous, current)
+    rows = json.loads(merged["catalog.json"])["stories"]
+
+    # 官方目录登记的占位保留；没有官方标记的无文本空壳仍按旧口径丢弃。
+    assert [item["key"] for item in rows] == ["hmr_11180100112"]
+    assert rows[0]["playable"] is False
+    assert rows[0]["catalog"] is True
+
+
+def test_merge_partial_derived_keeps_new_skin_and_live2d_groups():
+    """局部下载合并时补进新衣装与 Live2D 组，且不清空已下载立绘。"""
+    from games.dotabyss.module import _merge_partial_derived
+
+    def document(roster):
+        return json.dumps({
+            "schema": 1,
+            "game": "dotabyss",
+            "generation": "g0001",
+            "source": {"asset_version": "1", "catalog_hash": "a" * 64},
+            "source_mode": "official_cdn",
+            "stories": [],
+            "characters": [],
+            "roster": roster,
+            "ui": None,
+            "live2d": {},
+        }, ensure_ascii=False).encode("utf-8")
+
+    previous = {
+        "catalog.json": document([{
+            "id": "111801001",
+            "name": "シャオレイ",
+            "art_id": "111801001",
+            "skins": [{
+                "skin_id": 1,
+                "art_id": "111801001",
+                "label": "基本",
+                "order": 1,
+                "variants": {"G": {
+                    "art_id": "111801001G",
+                    "key": "old/CharaStand111801001G.prefab",
+                    "image": "assets/old-g.png",
+                    "scene": "portraits/old.json",
+                    "icon": "assets/old-icon.png",
+                }},
+            }],
+            "live2d": [],
+            "live2dGroups": ["l2d_11180100111"],
+        }]),
+    }
+    current = {
+        "catalog.json": document([{
+            "id": "111801001",
+            "name": "角色 111801001",
+            "art_id": "111801001",
+            "skins": [
+                {
+                    "skin_id": 1,
+                    "art_id": "111801001",
+                    "label": "基本",
+                    "order": 1,
+                    "variants": {
+                        "G": {
+                            "art_id": "111801001G",
+                            "key": "new/CharaStand111801001G.prefab",
+                            "image": None,
+                            "scene": None,
+                            "icon": None,
+                        },
+                        "X": {
+                            "art_id": "111801001X",
+                            "key": "new/CharaStand111801001X.prefab",
+                            "image": "assets/new-x.png",
+                            "scene": None,
+                            "icon": "assets/new-x-icon.png",
+                        },
+                    },
+                },
+                {
+                    "skin_id": 2,
+                    "art_id": "111801002",
+                    "label": "新衣装",
+                    "order": 2,
+                    "variants": {"G": {
+                        "art_id": "111801002G",
+                        "key": "new/CharaStand111801002G.prefab",
+                        "image": "assets/skin-2.png",
+                        "scene": None,
+                        "icon": None,
+                    }},
+                },
+            ],
+            "live2d": [],
+            "live2dGroups": ["l2d_11180100112"],
+        }]),
+    }
+
+    merged = _merge_partial_derived(previous, current)
+    row = json.loads(merged["catalog.json"])["roster"][0]
+    skins = {skin["skin_id"]: skin for skin in row["skins"]}
+
+    # 旧衣装已下载的图片、场景与图标保留，本代新键照常更新。
+    base = skins[1]["variants"]["G"]
+    assert base["key"] == "new/CharaStand111801001G.prefab"
+    assert base["image"] == "assets/old-g.png"
+    assert base["scene"] == "portraits/old.json"
+    assert base["icon"] == "assets/old-icon.png"
+    assert skins[1]["variants"]["X"]["image"] == "assets/new-x.png"
+    assert skins[2]["variants"]["G"]["image"] == "assets/skin-2.png"
+    assert row["live2dGroups"] == ["l2d_11180100111", "l2d_11180100112"]
+
+
 def test_merge_roster_matches_new_art_id_to_seed_character_id():
     """无主数据时按 art_id 把九位 id 行合回 seed 角色，不重复显示角色。"""
     from games.dotabyss.module import _merge_roster
@@ -595,6 +763,75 @@ def test_build_derived_supplements_roster_when_master_data_is_stale(tmp_path):
     assert catalog["metadataSource"] == "official_catalog"
 
 
+def test_build_derived_uses_script_metadata_when_master_data_lags(tmp_path):
+    """主数据没登记的新剧情，用已导出脚本的标题与角色名补进目录。"""
+    from games.dotabyss import load_local_snapshot
+
+    story_key = "men_10010010001"
+    script_text = "\n".join(
+        [
+            "title,新しい日常",
+            "charaload,chara_1,100100100G,Alice",
+            "message,Alice,こんにちは",
+        ]
+    )
+    catalog_raw, _layout, _names = build_catalog(
+        bundle_names=[
+            bundle_name(
+                "general-novel",
+                f"mainchara_{story_key}_{story_key}.txt",
+                "a" * 32,
+            ),
+            bundle_name("r18-only-charastand", "charastand100100100g.prefab", "b" * 32),
+        ],
+        bundle_dependencies=[[], []],
+    )
+    catalog_dir, download_dir, bundle_dir = write_snapshot_files(
+        tmp_path,
+        catalog_raw=catalog_raw,
+        master_raw=pack_master_data(master_tables(include_story=False)),
+    )
+    _manifest, module = load_local_snapshot(
+        catalog_dir=catalog_dir,
+        bundle_cache_dir=bundle_dir,
+        download_cache_dir=download_dir,
+    )
+    generation_root = tmp_path / "generation"
+    generation_root.mkdir()
+    entries = [
+        _write_index_file(
+            generation_root,
+            story_key,
+            "story",
+            "text",
+            "assets/story.txt",
+            script_text.encode("utf-8"),
+        ),
+        _write_index_file(
+            generation_root,
+            PORTRAIT_KEY,
+            "charastand",
+            "texture",
+            "assets/stand.png",
+            b"png-stand",
+        ),
+    ]
+    index = GenerationIndex(
+        schema=1,
+        game="dotabyss",
+        generation="g0099",
+        source=SourceRef("15634", "c" * 64),
+        entries=entries,
+    )
+
+    catalog = json.loads(module.build_derived(index, generation_root)["catalog.json"])
+
+    story = next(item for item in catalog["stories"] if item["key"] == story_key)
+    assert story["title"] == "新しい日常"
+    assert story["playable"] is True
+    assert story["character_id"] == "100100100"
+
+
 def test_build_derived_roster_includes_official_voice_groups(tmp_path):
     """本机没下载语音时，角色目录仍带官方 catalog 的语音组供页面下载。"""
     from games.dotabyss import load_local_snapshot
@@ -646,6 +883,101 @@ def test_build_derived_roster_includes_official_voice_groups(tmp_path):
         f"hmr_{art}11",
         f"outv_{art}",
     ]
+
+
+def test_build_derived_roster_includes_official_assets_without_download(tmp_path):
+    """官方目录里尚未下载的角色也要有卡片、立绘键、语音组与 Live2D 组。"""
+    from games.dotabyss import load_local_snapshot
+
+    art = "111801001"
+    keys = [
+        f"Assets/Project/LazyAssets/General/Ingame/Unit/{art}G.asset",
+        (
+            "Assets/Project/LazyAssets/R18-Only/CharaStand/Novel/Prefabs/G/"
+            f"CharaStand{art}G.prefab"
+        ),
+        (
+            "Assets/Project/LazyAssets/R18-Only/Icon/CharaIcon/M/G/"
+            f"Common_CharaIcon_M_{art}G.png"
+        ),
+        (
+            "Assets/Project/LazyAssets/R18-Only/Novel/MainChara/"
+            f"hmr_{art}12/l2d_{art}12/l2d_{art}12.prefab"
+        ),
+        (
+            "Assets/Project/LazyAssets/R18-Only/Sound/Cri/WebGL/"
+            f"workunit_novel_r18_voice/chara/chara_{art}/hmr_{art}11.acb"
+        ),
+    ]
+    catalog_dir, download_dir, bundle_dir = write_snapshot_files(
+        tmp_path, catalog_raw=_catalog_with_keys(keys)
+    )
+    _manifest, module = load_local_snapshot(
+        catalog_dir=catalog_dir,
+        bundle_cache_dir=bundle_dir,
+        download_cache_dir=download_dir,
+    )
+    generation_root = tmp_path / "generation"
+    generation_root.mkdir()
+    index = GenerationIndex(
+        schema=1,
+        game="dotabyss",
+        generation="g0099",
+        source=SourceRef("123", "a" * 64),
+        entries=[],
+    )
+
+    catalog = json.loads(module.build_derived(index, generation_root)["catalog.json"])
+
+    row = next(item for item in catalog["roster"] if item["id"] == art)
+    assert row["voiceGroups"] == [f"hmr_{art}11"]
+    assert row["live2dGroups"] == [f"l2d_{art}12"]
+    variant = row["skins"][0]["variants"]["G"]
+    assert variant["key"].endswith(f"CharaStand{art}G.prefab")
+    assert variant["image"] is None
+    assert variant["icon"] is None
+
+
+def test_build_derived_lists_official_story_before_script_is_downloaded(tmp_path):
+    """官方目录已登记的剧情脚本，未下载时也要进剧情总览并标明缺脚本。"""
+    from games.dotabyss import load_local_snapshot
+
+    story_key = "hmr_11180100112"
+    catalog_raw, _layout, _names = build_catalog(
+        bundle_names=[
+            bundle_name(
+                "r18-only-novel",
+                f"mainchara_{story_key}_{story_key}.txt",
+                "d" * 32,
+            )
+        ]
+    )
+    catalog_dir, download_dir, bundle_dir = write_snapshot_files(
+        tmp_path,
+        catalog_raw=catalog_raw,
+        master_raw=pack_master_data(master_tables(include_story=False)),
+    )
+    _manifest, module = load_local_snapshot(
+        catalog_dir=catalog_dir,
+        bundle_cache_dir=bundle_dir,
+        download_cache_dir=download_dir,
+    )
+    generation_root = tmp_path / "generation"
+    generation_root.mkdir()
+    index = GenerationIndex(
+        schema=1,
+        game="dotabyss",
+        generation="g0099",
+        source=SourceRef("123", "a" * 64),
+        entries=[],
+    )
+
+    catalog = json.loads(module.build_derived(index, generation_root)["catalog.json"])
+
+    story = next(item for item in catalog["stories"] if item["key"] == story_key)
+    assert story["title"] == f"剧情 {story_key}"
+    assert story["playable"] is False
+    assert any("缺少剧情脚本素材" in blocker for blocker in story["blockers"])
 
 
 def _custom_module(tmp_path, tables):
@@ -928,6 +1260,45 @@ def test_build_overlay_artifacts_accepts_slim_index_entries(tmp_path):
     assert list(result["files"]) == [f"derived/stories/{STORY_KEY}.json"]
     stories = {row["key"]: row for row in result["catalog"]["stories"]}
     assert stories[STORY_KEY]["playable"] is True
+
+
+def test_build_overlay_artifacts_accepts_slim_charastand_entries(tmp_path):
+    """增量清单还原的立绘条目字节数为 0，目录补丁仍应补出图片路径。"""
+    art = "100100100"
+    module = _custom_module(tmp_path, _tables())
+    root = tmp_path / "dotabyss"
+    entry = _write_index_file(
+        root, PORTRAIT_KEY, "charastand", "texture", "assets/chara.png", b"png-chara"
+    )
+    # 观看清单只保留路径与角色，派生时必须把 0 当成「未知大小」。
+    entry.files[0].bytes = 0
+    entry.files[0].sha256 = ""
+    index = GenerationIndex(
+        schema=1, game="dotabyss", generation="g0030",
+        source=SourceRef("123", "a" * 64), entries=[entry],
+    )
+    _write_base_catalog(
+        root,
+        stories=[],
+        roster=[{
+            "id": "1", "name": "Alice", "art_id": art,
+            "skins": [{
+                "skin_id": 10, "art_id": art, "label": "Default", "order": 1,
+                "variants": {"G": {
+                    "art_id": art + "G", "key": PORTRAIT_KEY,
+                    "image": None, "scene": None, "icon": None,
+                }},
+            }],
+            "live2d": [], "voice": None,
+            "voiceGroups": [], "live2dGroups": [],
+        }],
+    )
+
+    result = module.build_overlay_artifacts(index, root, chapters=[])
+
+    roster = {row["id"]: row for row in result["catalog"]["roster"]}
+    variant = roster["1"]["skins"][0]["variants"]["G"]
+    assert variant["image"] == "assets/chara.png"
 
 
 def test_build_overlay_artifacts_keeps_story_rows_on_voice_download(tmp_path):

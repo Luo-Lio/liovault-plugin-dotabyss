@@ -84,6 +84,10 @@ export function characterBatchGroups(characters, entries) {
     const sprites = []
     const voice = []
     const roster = character.roster
+    // 目录里的 `voice.count` 只有在语音文档已生成时才大于 0。增量下载会把
+    // 语音文件写进索引，却没有同步语音文档；这时若按“组已完成”过滤，页面
+    // 会显示“未下载”却禁用了下载按钮。文档没入库时保留入口，让用户能补。
+    const voiceReady = (Number(roster?.voice?.count) || 0) > 0
     if (roster && typeof roster === 'object') {
       for (const skin of Array.isArray(roster.skins) ? roster.skins : []) {
         if (!skin) continue
@@ -96,6 +100,11 @@ export function characterBatchGroups(characters, entries) {
       }
       for (const model of Array.isArray(roster.live2d) ? roster.live2d : []) {
         if (model && typeof model.id === 'string' && model.id) sprites.push(model.id)
+      }
+      // 官方目录里已有、本机尚未导出的 Live2D 模型同样登记为可下载分组；
+      // 下载后会被增量目录替换成真实 live2d 条目。
+      for (const model of Array.isArray(roster.live2dGroups) ? roster.live2dGroups : []) {
+        if (typeof model === 'string' && model) sprites.push(model)
       }
 
       const prefixes = [...artPrefixes(roster)]
@@ -115,7 +124,12 @@ export function characterBatchGroups(characters, entries) {
     }
     result[id] = {
       sprites: uniqueSorted(sprites).filter((group) => !completedGroups.has(group)),
-      voice: uniqueSorted(voice).filter((group) => !completedGroups.has(group)),
+      // 语音文档只收录 `outv_` 图鉴语音。文档没生成时保留这些组的入口，
+      // 让用户能重新触发导出；`hmn_`/`hmr_` 剧情语音不生成文档，文件齐了
+      // 就是已下载，不能继续显示成待下载。
+      voice: uniqueSorted(voice).filter((group) => (
+        !completedGroups.has(group) || (!voiceReady && group.startsWith('outv_'))
+      )),
     }
   }
   return result

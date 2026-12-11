@@ -45,7 +45,8 @@ SOURCE_MODE_OFFICIAL = "official_cdn"
 SOURCE_MODES = frozenset({SOURCE_MODE, SOURCE_MODE_OFFICIAL})
 #: 下载清单投影规则版本。分类、剧情脚本合成或条目字段变化时递增，
 #: 让同版本官方目录下的旧清单也重建，而不是继续沿用旧投影。
-MANIFEST_RULES_VERSION = 3
+#: 4: 官方更新不再用本机主数据过滤公开目录里的新剧情脚本。
+MANIFEST_RULES_VERSION = 4
 #: 官方资源 CDN。路径中的 ``13641`` 是当前安装版本的资源目录号：游戏更新后会变，
 #: 旧目录仍可能返回旧包，不能只凭 HTTP 200 判断目录是否对应当前 catalog。用当前
 #: catalog 的包名在相邻目录号上探测，或以 ``--cdn`` 覆盖。
@@ -687,12 +688,24 @@ class DotabyssModule:
         """返回该模块明确处理的资源段名。"""
         return set(KNOWN_SECTIONS)
 
-    def plan_dependencies(self, catalog: Catalog | None = None) -> DownloadPlan:
+    def plan_dependencies(
+        self,
+        catalog: Catalog | None = None,
+        *,
+        include_unlisted_stories: bool = False,
+    ) -> DownloadPlan:
         """为已分类资源建立 bundle 依赖闭包并保留未决问题。
 
         catalog 同时收录资源键与 bundle 路径键（``*.bundle``）。bundle 路径是打包
         定位符，不是可导出素材；把它当条目会让导出阶段拿包名去找同名纹理。这里
         跳过这类键，bundle 仍由资源条目的依赖闭包带入。
+
+        Args:
+            catalog: 要展开的 catalog；``None`` 用模块当前快照。
+            include_unlisted_stories: 是否收录主数据未登记、但 catalog 里存在的
+                剧情脚本。官方更新路径传 ``True``：公开目录可能领先于本机
+                主数据，旧主数据不能用来过滤新章节；离线快照仍按主数据声明的
+                范围采集，避免把本机不认识的残留脚本收进清单。
         """
         current = catalog or self.catalog
         if current is None:
@@ -765,9 +778,11 @@ class DotabyssModule:
             if story_key is None:
                 continue
             # 主数据只登记每组第一话；续篇脚本（末位 2/3…）按归到主表 key 的
-            # 规则一并纳入，避免每组剧情只播第一话。
+            # 规则一并纳入，避免每组剧情只播第一话。官方目录领先于本机主数据
+            # 时不能继续按主数据过滤，否则新章节会整段漏出清单。
             if (
-                self.master_data is not None
+                not include_unlisted_stories
+                and self.master_data is not None
                 and self.master_data.story_for_key(story_key) is None
             ):
                 continue
@@ -1048,6 +1063,13 @@ class DotabyssModule:
         """
         root = Path(generation_root)
         index_entries = list(_value(index, "entries", []))
+        # 官方 catalog 里存在、但当前代际还没下载的角色资产（UnitResourceAsset、
+        # CharaStand、图标）也要进入 roster；文件路径仍只从索引取，未下载的
+        # 立绘与 Live2D 只登记成可下载入口。
+        catalog_entries = _catalog_key_entries(self.catalog)
+        catalog_arts = _catalog_unit_arts(self.catalog) or None
+        catalog_scripts = _catalog_script_keys(self.catalog)
+        roster_entries = [*index_entries, *catalog_entries]
         previous: dict[str, bytes] | None = None
         if partial:
             try:
@@ -1056,6 +1078,26 @@ class DotabyssModule:
                 previous = None
         master = self.master_data
         metadata_source = "master_data"
+        if master is not None:
+            # 只解析主数据没登记的脚本，避免每次派生都重读全库剧本。
+            unlisted = {
+                key
+                for key in _script_story_keys(index_entries)
+                if master.story_for_key(key) is None
+            }
+            if unlisted:
+                script_entries = [
+                    entry for entry in index_entries
+                    if str(_value(entry, "key", "")) in unlisted
+                ]
+                script_stories = _official_script_stories(script_entries, root)
+                if script_stories:
+                    supplemented = _ScriptSupplementedMasterData(
+                        master, _OfficialMasterData(script_stories, {})
+                    )
+                    if supplemented.supplemented:
+                        master = supplemented
+                        metadata_source = "official_script"
         if master is None:
             if previous is None:
                 try:
@@ -1063,7 +1105,7 @@ class DotabyssModule:
                 except RuntimeError:
                     master = _OfficialMasterData(
                         _official_script_stories(index_entries, root),
-                        _catalog_art_assets(index_entries),
+                        _catalog_art_assets(roster_entries),
                     )
                     metadata_source = (
                         "official_script" if master.stories() else "official_catalog"
@@ -1073,13 +1115,18 @@ class DotabyssModule:
                     if isinstance(catalog_doc, dict):
                         previous_roster = catalog_doc.get("roster")
                         official_roster = _official_catalog_roster(
-                            index_entries,
+                            roster_entries,
                             root,
                             previous_roster,
+                            allowed_arts=catalog_arts,
                         )
                         _attach_voice_groups(
                             official_roster,
                             _voice_groups_by_art(self.catalog, self.classify),
+                        )
+                        _attach_live2d_groups(
+                            official_roster,
+                            _catalog_live2d_groups(self.catalog),
                         )
                         roster = _apply_story_roster_names(official_roster, payloads)
                         catalog_doc["roster"] = roster
@@ -1094,7 +1141,7 @@ class DotabyssModule:
                 # 其余章节由合并步骤从上一代派生目录保留。
                 master = _OfficialMasterData(
                     _official_script_stories(index_entries, root),
-                    _catalog_art_assets(index_entries),
+                    _catalog_art_assets(roster_entries),
                 )
                 metadata_source = (
                     "official_script" if master.stories() else "official_catalog"
@@ -1126,8 +1173,14 @@ class DotabyssModule:
         )
         # 本机主数据可能落后于官方 catalog：索引里已有立绘或图标、主数据还没
         # 登记的新角色，也要补进鉴赏目录；否则更新后新角色不会出现在列表里。
-        supplemented = _official_catalog_roster(index_entries, root, roster)
+        supplemented = _official_catalog_roster(
+            roster_entries,
+            root,
+            roster,
+            allowed_arts=catalog_arts,
+        )
         _attach_voice_groups(supplemented, voice_groups_by_art)
+        _attach_live2d_groups(supplemented, _catalog_live2d_groups(self.catalog))
         if metadata_source == "master_data" and supplemented != roster:
             metadata_source = "official_catalog"
         roster = supplemented
@@ -1135,6 +1188,9 @@ class DotabyssModule:
         master_stories = self._catalog_stories(master.stories())
         story_keys = {metadata.key for metadata in master_stories}
         story_keys.update(_script_story_keys(index_entries))
+        # 官方目录已经列出的剧情脚本，即使本代还没下载，也要进剧情总览：
+        # 章节标题等脚本下载后由 ``_ScriptSupplementedMasterData`` 补齐。
+        story_keys.update(catalog_scripts)
         # 酒馆剧情的三段脚本先并成一章；其余续篇脚本各自成章（见 ``_story_units``）。
         units = _story_units(story_keys)
         # 续篇的「第几话」不能按 key 末位数字推断：主数据里 01/02 可能各自是独立
@@ -1142,7 +1198,9 @@ class DotabyssModule:
         # 因此按「归到同一主表 key 的脚本」排序取序号，序号与总数全部来自实际条目。
         groups: dict[str, list[str]] = {}
         for unit_key, unit_sources in units:
-            metadata = _unit_story_metadata(master, unit_key, unit_sources)
+            metadata = _story_metadata_for(
+                master, unit_key, unit_sources, catalog_scripts
+            )
             if metadata is not None:
                 groups.setdefault(metadata.key, []).append(unit_key)
 
@@ -1168,9 +1226,9 @@ class DotabyssModule:
                 and not chapter_filter.intersection(sources)
             ):
                 continue
-            parent = _unit_story_metadata(master, unit_key, sources)
+            parent = _story_metadata_for(master, unit_key, sources, catalog_scripts)
             if parent is None:
-                # 脚本没有主数据归属：无法确定标题与系列，交由计划阶段排除。
+                # 离线快照里的残留脚本没有主数据归属，仍按旧口径排除。
                 continue
             part, parts = story_parts[unit_key]
             metadata = parent if unit_key == parent.key else replace(parent, key=unit_key)
@@ -1178,11 +1236,23 @@ class DotabyssModule:
             character_doc: dict[str, str] | None = None
             story_character_id = ""
             blockers: list[str] = []
-            if character_id is not None and metadata.character_name:
+            if character_id is not None:
+                # 官方目录里已登记、但脚本还没下载的角色章也要挂到角色，
+                # 否则它们会掉进“未归入任何视图”，角色页也没有剧情下载入口。
                 story_character_id = str(character_id)
+                display_name = (
+                    metadata.character_name.strip()
+                    or _roster_display_name(roster, metadata.art_id)
+                    or f"角色 {character_id}"
+                )
                 portrait_key = _find_material_key(
                     index_entries, root, metadata.art_id, {"charastand"}, material_catalog
                 )
+                if portrait_key is None:
+                    # 新角色通常先下图标；没有立绘时用图标当剧情列表头像。
+                    portrait_key = _find_material_key(
+                        index_entries, root, metadata.art_id, {"icon"}, material_catalog
+                    )
                 spine_only = False
                 if portrait_key is None:
                     spine_key, _spine_files = _usable_spine_material(
@@ -1190,18 +1260,17 @@ class DotabyssModule:
                         entries_by_key,
                     )
                     spine_only = spine_key is not None
-                if portrait_key is None and not spine_only:
+                if portrait_key is None:
                     portrait_key = f"missing/character/{character_id}/portrait"
-                    blockers.append(f"缺少角色立绘素材:{metadata.art_id or character_id}")
-                character_doc = {
+                    if not spine_only:
+                        blockers.append(
+                            f"缺少角色立绘素材:{metadata.art_id or character_id}"
+                        )
+                characters[story_character_id] = {
                     "id": story_character_id,
-                    "name": metadata.character_name,
+                    "name": display_name,
+                    "portrait_key": portrait_key,
                 }
-                if portrait_key is not None:
-                    character_doc["portrait_key"] = portrait_key
-                characters[story_character_id] = character_doc
-            elif character_id is not None:
-                blockers.append(f"缺少角色资料:{character_id}")
 
             program, story_blockers = _compile_story(
                 metadata, index_entries, root, identity, master, audio_index,
@@ -1219,7 +1288,7 @@ class DotabyssModule:
             text_events = sum(1 for event in program["events"] if event[0] in {"m", "n"})
             program_path = f"stories/{metadata.key}.json"
             programs[program_path] = _json_bytes(program)
-            stories.append({
+            row = {
                 "key": metadata.key,
                 "title": metadata.title,
                 "series": metadata.series,
@@ -1232,7 +1301,12 @@ class DotabyssModule:
                 "warnings": program["warnings"],
                 "ignored_count": sum(item["count"] for item in program["ignored"]),
                 "program_path": program_path,
-            })
+            }
+            if any(item_key in catalog_scripts for item_key in (metadata.key, *sources)):
+                # 官方目录已登记（即使脚本/素材还没下载）；局部合并据此保留
+                # 新增的未下载占位，而不是当成主数据空壳丢掉。
+                row["catalog"] = True
+            stories.append(row)
 
         roster = _apply_story_roster_names(roster, programs)
         _apply_voice_document_names(voice_payloads, roster)
@@ -1841,18 +1915,30 @@ def _normalized_asset_key(key: str) -> str:
     return re.sub("webgl", "pc", key, flags=re.IGNORECASE).casefold()
 
 
-def _supplement_view(catalog: Catalog, base_keys: set[str]) -> Catalog:
+def _supplement_view(
+    catalog: Catalog,
+    base_keys: set[str],
+    *,
+    base_bundle_names: set[str] | None = None,
+) -> Catalog:
     """从公开目录里取出已安装目录没有的素材，及其依赖闭包。
+
+    剧情脚本不是 Addressables 资源地址，只能从 bundle 名里的重复文件名
+    还原。公开目录的新脚本包如果不在任何新增资源的依赖闭包里，单靠资源
+    地址筛选会整包丢失；``base_bundle_names`` 给出本机已有的包时，这里
+    额外保留所有本机没有的剧情脚本包，交给计划阶段合成脚本条目。
 
     Args:
         catalog: 公开 WebGL catalog。
         base_keys: 已安装目录里资源地址的归一化键集合。
+        base_bundle_names: 已安装目录里 bundle 的内部 id 与末段包名；
+            ``None`` 时不额外补剧情脚本包。
 
     Returns:
         Catalog: 只含新增素材的 catalog 视图；编号从 1 重新分配。
 
     复杂度:
-        时间 O(新增素材的依赖闭包)，空间 O(同一闭包)。
+        时间 O(新增素材的依赖闭包 + 剧情包数)，空间 O(同一闭包)。
     """
     selected: dict[str, list[int]] = {}
     for key, ids in catalog.key_locations.items():
@@ -1903,6 +1989,15 @@ def _supplement_view(catalog: Catalog, base_keys: set[str]) -> Catalog:
     for key, ids in selected.items():
         copied = [visit(item) for item in ids]
         key_locations[key] = [item for item in copied if item is not None]
+    if base_bundle_names is not None:
+        for old_id, source in catalog.locations.items():
+            internal_id = source.internal_id or ""
+            record = catalog.bundle_records.get(internal_id)
+            if record is None or _story_key_from_bundle_hint(record.asset_hint) is None:
+                continue
+            if internal_id in base_bundle_names or record.name in base_bundle_names:
+                continue
+            visit(old_id)
     return Catalog(
         version=catalog.version,
         locations=locations,
@@ -2021,7 +2116,18 @@ def load_local_snapshot(
             and not key.lower().endswith(".bundle")
             and not SPINE_PREFAB_RE.fullmatch(key)
         }
-        supplement = _supplement_view(public_catalog, base_keys)
+        base_bundle_names = set(catalog.bundle_records) | {
+            record.name for record in catalog.bundle_records.values()
+        }
+        supplement = _supplement_view(
+            public_catalog,
+            base_keys,
+            base_bundle_names=(
+                base_bundle_names
+                if source_mode == SOURCE_MODE_OFFICIAL
+                else None
+            ),
+        )
         supplement_file = supplement_path.name
         supplement_base = supplement_cdn_base.rstrip("/") + "/" if supplement_cdn_base else ""
         catalog_hash = hashlib.sha256(
@@ -2037,7 +2143,14 @@ def load_local_snapshot(
         source_mode=source_mode,
         cdn_base=active_cdn,
     )
-    plan = base_module.plan_dependencies(catalog)
+    # 官方更新以当前公开目录为准：本机主数据可能还没跟上新章节，不能拿它
+    # 过滤公开目录里的脚本。有本机基线时只对补充目录放开，避免把旧基线里
+    # 已下线的残留脚本重新收进清单。
+    official = source_mode == SOURCE_MODE_OFFICIAL
+    plan = base_module.plan_dependencies(
+        catalog,
+        include_unlisted_stories=official and supplement is None,
+    )
     entries = [
         entry for entry in plan.entries
         if supplement is None or not SPINE_PREFAB_RE.fullmatch(entry.key)
@@ -2053,7 +2166,10 @@ def load_local_snapshot(
             source_mode=source_mode,
             cdn_base=supplement_base,
         )
-        supplement_plan = supplement_module.plan_dependencies(supplement)
+        supplement_plan = supplement_module.plan_dependencies(
+            supplement,
+            include_unlisted_stories=official,
+        )
         known = {entry.key for entry in entries}
         entries.extend(
             entry for entry in supplement_plan.entries if entry.key not in known
@@ -2690,6 +2806,56 @@ class _OfficialMasterData:
         return self._by_key.get(continuation_parent(key))
 
 
+class _ScriptSupplementedMasterData:
+    """主数据落后时，用已导出的官方脚本补齐剧情元数据。
+
+    本机 DownloadCache 的主数据只在客户端更新后刷新，公开目录往往先出现
+    新章节。角色与衣装接口仍由主数据提供；``stories`` 与 ``story_for_key``
+    额外覆盖主数据没登记、但当前代际已经导出脚本的剧情，让派生阶段能给
+    这些章节生成标题、系列与角色归属。
+    """
+
+    def __init__(
+        self, primary: MasterData, fallback: _OfficialMasterData
+    ) -> None:
+        self._primary = primary
+        self._fallback = fallback
+        self._extra = [
+            story
+            for story in fallback.stories()
+            if primary.story_for_key(story.key) is None
+        ]
+
+    @property
+    def supplemented(self) -> bool:
+        """是否真的补进了主数据没有的剧情。"""
+        return bool(self._extra)
+
+    def stories(self) -> list[StoryMeta]:
+        """返回主数据剧情与脚本补录剧情的并集。"""
+        return [*self._primary.stories(), *self._extra]
+
+    def story_for_key(self, key: str) -> StoryMeta | None:
+        """先查主数据，再回退到脚本提取的元数据。"""
+        return self._primary.story_for_key(key) or self._fallback.story_for_key(key)
+
+    def character_ids(self) -> list[int]:
+        """角色列表仍以主数据为准，新增 art id 由官方目录补进 roster。"""
+        return self._primary.character_ids()
+
+    def character_name(self, character_id: int | None) -> str:
+        """角色名沿用主数据。"""
+        return self._primary.character_name(character_id)
+
+    def art_for_character(self, character_id: int | None) -> str:
+        """立绘 id 沿用主数据映射。"""
+        return self._primary.art_for_character(character_id)
+
+    def skins_for(self, character_id: int | None) -> tuple[CharacterSkin, ...]:
+        """衣装沿用主数据。"""
+        return self._primary.skins_for(character_id)
+
+
 def _official_script_stories(entries: list[Any], root: Path) -> list[StoryMeta]:
     """从当前代际的官方剧情脚本生成目录元数据。
 
@@ -2817,6 +2983,24 @@ def _story_units(keys: Sequence[str]) -> list[tuple[str, tuple[str, ...]]]:
     return sorted(units)
 
 
+def _catalog_story_meta(unit_key: str) -> StoryMeta:
+    """给官方目录已登记、主数据尚未收录的章节造占位元数据。
+
+    真实标题与角色名要等脚本下载后由派生流程补齐；这里只保证章节进入
+    剧情总览，并能按 key 发起下载。系列与角色编号取 key 自身的编码规则。
+    """
+    matched = _SCRIPT_OWNER_RE.fullmatch(unit_key)
+    owner_art = matched.group(1) if matched is not None else ""
+    return StoryMeta(
+        key=unit_key,
+        title=f"剧情 {unit_key}",
+        series=SERIES_BY_PREFIX.get(unit_key.split("_", 1)[0], "main"),
+        character_id=int(owner_art) if owner_art else None,
+        character_name="",
+        art_id=owner_art,
+    )
+
+
 def _unit_story_metadata(
     master: MasterData, unit_key: str, sources: Sequence[str]
 ) -> StoryMeta | None:
@@ -2841,6 +3025,25 @@ def _unit_story_metadata(
         fallback = master.story_for_key(source)
         if fallback is not None:
             return replace(fallback, key=unit_key)
+    return None
+
+
+def _story_metadata_for(
+    master: MasterData,
+    unit_key: str,
+    sources: Sequence[str],
+    catalog_scripts: set[str],
+) -> StoryMeta | None:
+    """取章节元数据；主数据与新脚本都没有时，只为官方目录已知章节造占位。
+
+    占位元数据让尚未下载的官方章节进入剧情总览；离线快照里的残留脚本
+    不在 ``catalog_scripts`` 中，仍按旧口径排除。
+    """
+    metadata = _unit_story_metadata(master, unit_key, sources)
+    if metadata is not None:
+        return metadata
+    if any(key in catalog_scripts for key in (unit_key, *sources)):
+        return _catalog_story_meta(unit_key)
     return None
 
 
@@ -3031,10 +3234,68 @@ def _merge_roster(previous: Any, current: Any) -> list[dict[str, Any]]:
     return [rows[key] for key in sorted(rows, key=order)]
 
 
+def _merge_roster_variant(previous: Any, current: Any) -> dict[str, Any]:
+    """合并同一 G/X 变体：本代有值才覆盖，缺省时保留上一代已下载路径。"""
+    row = dict(previous) if isinstance(previous, Mapping) else {}
+    if not isinstance(current, Mapping):
+        return row
+    for field in ("art_id", "key"):
+        value = current.get(field)
+        if isinstance(value, str) and value:
+            row[field] = value
+    for field in ("image", "scene", "icon"):
+        value = current.get(field)
+        if isinstance(value, str) and value:
+            row[field] = value
+    row.setdefault("scene", None)
+    return row
+
+
+def _merge_roster_skins(previous: Any, current: Any) -> list[dict[str, Any]]:
+    """按 skin_id（缺失时按 art_id）合并衣装，保留上一代已下载的立绘文件。
+
+    官方目录新增衣装通常只有资源键、没有本机图片；合并时不能把上一代已下载
+    的 ``image``/``scene``/``icon`` 清空，同时要把新衣装与新的 G/X 变体带进来。
+    """
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    order: list[tuple[str, str]] = []
+    for group in (previous, current):
+        for skin in group if isinstance(group, list) else []:
+            if not isinstance(skin, Mapping):
+                continue
+            art_id = _art_digits(str(skin.get("art_id") or ""))
+            skin_id = skin.get("skin_id")
+            key = (
+                ("id", str(skin_id))
+                if skin_id not in (None, "")
+                else ("art", art_id)
+            )
+            if not key[1]:
+                continue
+            if key not in rows:
+                rows[key] = copy.deepcopy(dict(skin))
+                order.append(key)
+                continue
+            base = rows[key]
+            for field in ("label", "order", "skin_id"):
+                if base.get(field) in (None, "") and skin.get(field) not in (None, ""):
+                    base[field] = skin.get(field)
+            variants = base.get("variants")
+            if not isinstance(variants, dict):
+                variants = {}
+                base["variants"] = variants
+            source = skin.get("variants")
+            for name, item in source.items() if isinstance(source, Mapping) else ():
+                if name not in {"G", "X"} or not isinstance(item, Mapping):
+                    continue
+                variants[name] = _merge_roster_variant(variants.get(name), item)
+    return [rows[key] for key in order]
+
+
 def _merge_roster_status(
     previous: Mapping[str, Any], current: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """保留旧角色身份字段，只合并本代语音、语音组与 Live2D 状态。"""
+    """保留旧角色身份字段，合并本代语音、语音组、衣装与 Live2D 状态。"""
     row = dict(previous)
     voice = current.get("voice")
     try:
@@ -3049,9 +3310,18 @@ def _merge_roster_status(
     })
     if groups:
         row["voiceGroups"] = groups
+    skins = _merge_roster_skins(previous.get("skins"), current.get("skins"))
+    if skins:
+        row["skins"] = skins
     models = _merge_model_list(previous.get("live2d"), current.get("live2d"))
     if models:
         row["live2d"] = models
+    live2d_groups = sorted({
+        *_voice_group_list(previous.get("live2dGroups")),
+        *_voice_group_list(current.get("live2dGroups")),
+    })
+    if live2d_groups:
+        row["live2dGroups"] = live2d_groups
     return row
 
 
@@ -3121,7 +3391,11 @@ def _merge_partial_derived(
         if signature is not None:
             signatures.setdefault(signature, key)
     for key, new in current_stories.items():
-        if key in previous_stories or not new.get("playable"):
+        if key in previous_stories:
+            continue
+        # 上一代没有的章节：能播放的照旧加入；官方目录已登记但尚未下载的
+        # 占位也要保留，否则基础资料更新会把新角色剧情重新藏起来。
+        if not new.get("playable") and not new.get("catalog"):
             continue
         signature = _story_signature(new)
         existing = signatures.get(signature) if signature is not None else None
@@ -3283,7 +3557,14 @@ def _usable_material(entry: Any, root: Path, roles: frozenset[str]) -> bool:
         path = _safe_generation_path(root, _value(file_record, "path", None))
         if role in roles and path is not None and path.is_file():
             expected_size = _value(file_record, "bytes", None)
-            if expected_size is None or path.stat().st_size == expected_size:
+            # 增量观看清单只保留路径，字节数记 0；0 与缺失一样按未知处理，
+            # 否则上一轮下载的立绘、语音在下一轮目录重建时会被当成不可用。
+            if (
+                not isinstance(expected_size, int)
+                or isinstance(expected_size, bool)
+                or expected_size <= 0
+                or path.stat().st_size == expected_size
+            ):
                 return True
     return False
 
@@ -3576,6 +3857,23 @@ def _voice_groups_by_art(
     return {art: sorted(values) for art, values in groups.items()}
 
 
+def _roster_display_name(roster: Sequence[Any], art_id: str) -> str:
+    """按九位 art id 在角色目录里找可读名字；占位名不算名字。"""
+    target = _art_digits(str(art_id or ""))
+    if not target:
+        return ""
+    for row in roster:
+        if not isinstance(row, Mapping):
+            continue
+        row_art = _art_digits(str(row.get("art_id") or ""))
+        if row_art != target:
+            continue
+        name = str(row.get("name") or "").strip()
+        if name and not name.startswith("角色 "):
+            return name
+    return ""
+
+
 def _roster_art_prefixes(row: Mapping[str, Any]) -> set[str]:
     """收集角色目录行里基础 art 与全部衣装变体的九位前缀。"""
     prefixes: set[str] = set()
@@ -3670,23 +3968,23 @@ def _catalog_art_assets(
 ) -> dict[tuple[str, str], dict[str, list[str]]]:
     """按 ``(九位立绘 id, G/X)`` 收集官方 catalog 的立绘与图标资源键。
 
-    只认 ``Project.Ingame.UnitResourceAsset`` 的 ``.asset`` 与
-    ``CharaIcon/M/<G|X>/`` 下的 PNG；目录名与文件名变体必须一致，避免把
-    缩略图或别处的同名资源算进角色衣装。``UnitResourceAsset`` 在当前分类器里
-    通常落到 ``other``，这里按路径识别，不依赖 ``kind``。
+    认三类路径：``Project.Ingame.UnitResourceAsset`` 的 ``.asset``、
+    ``CharaStand<id><G|X>.prefab`` 与 ``CharaIcon/M/<G|X>/`` 下的 PNG。
+    ``UnitResourceAsset`` 在当前分类器里通常落到 ``other``，这里按路径识别，
+    不依赖 ``kind``；条目既可以来自代际索引，也可以来自官方 catalog 的键表。
 
     Args:
-        entries: 代际索引条目。
+        entries: 代际索引条目或带 ``key`` 的官方 catalog 键记录。
 
     Returns:
-        dict: ``(art_id, variant)`` 到 ``{"charastand": [...], "icon": [...]}``。
+        dict: ``(art_id, variant)`` 到
+        ``{"unit": [...], "stand": [...], "icon": [...]}`` 的映射。
 
     复杂度:
         时间 O(条目数)，空间 O(角色衣装数)。
     """
     keys_by_pair: dict[tuple[str, str], dict[str, list[str]]] = {}
     for entry in entries:
-        kind = str(_value(entry, "kind", ""))
         key = str(_value(entry, "key", "") or "").replace("\\", "/")
         if not key:
             continue
@@ -3700,8 +3998,17 @@ def _catalog_art_assets(
             matched = re.search(r"/(1[0-9]{8})([GX])\.asset$", key, re.IGNORECASE)
             if matched is not None:
                 pair = (matched.group(1), matched.group(2).upper())
-                role = "charastand"
-        elif kind == "icon":
+                role = "unit"
+        elif lowered.endswith(".prefab"):
+            matched = re.fullmatch(
+                r"CharaStand([0-9]{9})([GX])\.prefab",
+                PurePosixPath(key).name,
+                re.IGNORECASE,
+            )
+            if matched is not None:
+                pair = (matched.group(1), matched.group(2).upper())
+                role = "stand"
+        elif lowered.endswith(".png"):
             folder = re.search(r"/charaicon/m/([gx])(/|$)", lowered)
             filename = re.search(
                 r"(1[0-9]{8})([gx])\.png$",
@@ -3720,21 +4027,130 @@ def _catalog_art_assets(
     return keys_by_pair
 
 
+def _catalog_key_entries(catalog: Catalog | None) -> list[dict[str, str]]:
+    """把官方 catalog 的资源地址键转成 roster 补充器可读的轻量记录。
+
+    只保留资源地址，不把 bundle 定位符带进角色目录；这里不读文件，下载状态
+    仍由代际索引决定。``catalog`` 为空时返回空列表。
+    """
+    if catalog is None:
+        return []
+    return [
+        {"key": key}
+        for key in catalog.key_locations
+        if key and not key.lower().endswith(".bundle")
+    ]
+
+
+def _catalog_script_keys(catalog: Catalog | None) -> set[str]:
+    """汇总官方 catalog 里的剧情脚本键，包括本代尚未下载的章节。
+
+    剧情 TextAsset 不在 Addressables 键表里，key 要从 bundle 的资源提示
+    还原；这里复用清单构建的同一套规则，不读文件。
+    """
+    if catalog is None:
+        return set()
+    keys: set[str] = set()
+    for location in catalog.locations.values():
+        record = catalog.bundle_records.get(location.internal_id or "")
+        if record is None:
+            continue
+        story_key = _story_key_from_bundle_hint(record.asset_hint)
+        if story_key is not None:
+            keys.add(story_key)
+    return keys
+
+
+def _catalog_unit_arts(catalog: Catalog | None) -> set[str]:
+    """从官方 catalog 的 ``UnitResourceAsset`` 地址取全部角色 art id。"""
+    if catalog is None:
+        return set()
+    arts: set[str] = set()
+    for key in catalog.key_locations:
+        matched = re.search(
+            r"/(1[0-9]{8})[GX]\.asset$",
+            key or "",
+            re.IGNORECASE,
+        )
+        if matched is not None:
+            arts.add(matched.group(1))
+    return arts
+
+
+def _catalog_live2d_groups(catalog: Catalog | None) -> dict[str, list[str]]:
+    """按九位 art id 汇总官方 catalog 里可下载的 Live2D 模型 id。
+
+    模型路径形如 ``hmr_<art>.../l2d_<art>.../l2d_<art>....prefab``；只登记
+    模型 id，不要求本机已经导出派生文档。
+    """
+    if catalog is None:
+        return {}
+    groups: dict[str, set[str]] = {}
+    for key in catalog.key_locations:
+        normalized = (key or "").replace("\\", "/")
+        if not normalized.lower().endswith(".prefab"):
+            continue
+        matched = re.search(
+            r"/l2d_([0-9]{9})[0-9]*/l2d_[^/]+\.prefab$",
+            normalized,
+            re.IGNORECASE,
+        )
+        if matched is None:
+            continue
+        model = PurePosixPath(normalized).stem
+        if re.fullmatch(r"l2d_[0-9]+", model) is None:
+            continue
+        groups.setdefault(matched.group(1), set()).add(model)
+    return {art: sorted(models) for art, models in groups.items()}
+
+
+def _attach_live2d_groups(
+    roster: list[dict[str, Any]], groups_by_art: Mapping[str, Sequence[str]]
+) -> None:
+    """给角色目录行写入 ``live2dGroups``：官方目录里可下载的模型 id。"""
+    for row in roster:
+        if not isinstance(row, dict):
+            continue
+        models: set[str] = set()
+        for art in _roster_art_prefixes(row):
+            for model in groups_by_art.get(art, ()):
+                if isinstance(model, str) and model:
+                    models.add(model)
+        for item in row.get("live2d") or []:
+            if isinstance(item, Mapping) and isinstance(item.get("id"), str):
+                models.add(item["id"])
+        row["live2dGroups"] = sorted(models)
+
+
 def _official_catalog_roster(
-    entries: list[Any], root: Path, previous_roster: Any
+    entries: list[Any],
+    root: Path,
+    previous_roster: Any,
+    *,
+    allowed_arts: set[str] | None = None,
 ) -> list[Any]:
     """从官方 catalog 索引补充角色目录，并复用上一代角色身份与名字。
 
-    官方目录没有角色名。这里仅用 UnitResourceAsset 与 CharaIcon 地址里的 art id
-    和 G/X 变体匹配上一代 roster；找不到匹配时为 art id 单独建条目，不猜名字。
+    官方目录没有角色名。这里用 UnitResourceAsset、CharaStand 与 CharaIcon
+    地址里的 art id 和 G/X 变体匹配上一代 roster；找不到匹配时为 art id
+    单独建条目，不猜名字。``allowed_arts`` 用于只收录官方 UnitResourceAsset
+    声明的角色，避免把商店图标或其他同名贴图误当成角色。
     """
     roster = copy.deepcopy(previous_roster) if isinstance(previous_roster, list) else []
-    by_key = {
-        str(_value(entry, "key", "")): entry
-        for entry in entries
-        if _value(entry, "key", "")
-    }
+    # 同一条目既在代际索引、又在官方 catalog 键表里出现时，保留先到的索引
+    # 条目：只有它带文件与完整性信息，后到的 catalog 记录会把路径查空。
+    by_key: dict[str, Any] = {}
+    for entry in entries:
+        key = str(_value(entry, "key", ""))
+        if key:
+            by_key.setdefault(key, entry)
     keys_by_pair = _catalog_art_assets(entries)
+    if allowed_arts is not None:
+        keys_by_pair = {
+            pair: roles
+            for pair, roles in keys_by_pair.items()
+            if pair[0] in allowed_arts
+        }
 
     def asset(pair: tuple[str, str], role: str) -> tuple[str | None, str | None]:
         """优先选择当前代际中已有文件的资源键。"""
@@ -3748,11 +4164,16 @@ def _official_catalog_roster(
         return candidates[0], None
 
     def variant_data(pair: tuple[str, str]) -> dict[str, Any]:
-        stand_key, image = asset(pair, "charastand")
+        stand_key, image = asset(pair, "stand")
+        prefab = stand_key is not None
+        if stand_key is None:
+            stand_key, image = asset(pair, "unit")
+            prefab = stand_key is not None
         icon_key, icon = asset(pair, "icon")
         return {
             "art_id": pair[0] + pair[1],
             "key": stand_key or icon_key,
+            "prefab": prefab,
             "image": image,
             "scene": None,
             "icon": icon,
@@ -3836,7 +4257,11 @@ def _official_catalog_roster(
         previous = variants.get(pair[1])
         current = dict(previous) if isinstance(previous, Mapping) else {}
         current["art_id"] = data["art_id"]
-        if data["key"] and (data["image"] is not None or not current.get("key")):
+        # 立绘预制体键优先于头像键：上一代可能只有图标（新角色首次出现），
+        # 官方目录给出 CharaStand 后要把它升级成真正的可下载立绘。
+        if data["key"] and (
+            data["prefab"] or data["image"] is not None or not current.get("key")
+        ):
             current["key"] = data["key"]
         if data["image"] is not None:
             current["image"] = data["image"]

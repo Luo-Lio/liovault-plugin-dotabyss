@@ -1672,15 +1672,56 @@ function selectEpisode(index) {
 /**
  * 角色语音的本机与可下载状态。
  * @param {object} character - 角色。
+ * @param {string[]} [pendingGroups] - 仍在待下载列表里的语音组；缺省按全部官方组算。
  * @returns {{count: number, groups: number, available: boolean, downloadable: boolean, text: string}}
  *   已下载条数、官方语音组数，以及页面用的文案。
  */
-function rosterVoiceInfo(character) {
+function rosterVoiceInfo(character, pendingGroups) {
   const count = Number(character.roster?.voice?.count) || 0
   const groups = Array.isArray(character.roster?.voiceGroups) ? character.roster.voiceGroups.length : 0
+  const pending = Array.isArray(pendingGroups) ? pendingGroups.length : groups
   if (count > 0) return { count, groups, available: true, downloadable: groups > 0, text: count + ' 条语音' }
-  if (groups > 0) return { count, groups, available: false, downloadable: true, text: '未下载 · ' + groups + ' 组可下载' }
+  if (groups > 0) {
+    if (pending === 0) {
+      return { count, groups, available: true, downloadable: false, text: groups + ' 组语音已下载' }
+    }
+    return { count, groups, available: false, downloadable: true, text: '未下载 · ' + pending + ' 组可下载' }
+  }
   return { count, groups, available: false, downloadable: false, text: '无语音' }
+}
+
+/**
+ * 角色立绘的本机与可下载状态。
+ * 官方目录会列出尚未下载的记录，这些条目只有资源键、没有本机文件。
+ * @param {object} character - 角色。
+ * @returns {{total: number, downloaded: number, downloadable: number, ok: boolean,
+ *   pending: boolean, complete: boolean, text: string}} 立绘状态与文案。
+ */
+function portraitResourceInfo(character) {
+  const entries = portraitEntries(character.roster?.skins)
+  let downloaded = 0
+  let downloadable = 0
+  for (const item of entries) {
+    const variant = item.entry || {}
+    // 图标只是头像回退，不能算立绘已下载；有合成图或分层场景才算。
+    if (assetUrl(variant.scene) || assetUrl(variant.image)) {
+      downloaded += 1
+    } else if (variant.key) {
+      downloadable += 1
+    }
+  }
+  const total = entries.length
+  return {
+    total,
+    downloaded,
+    downloadable,
+    ok: downloaded > 0,
+    pending: downloaded === 0 && downloadable > 0,
+    complete: total > 0 && downloaded === total,
+    text: downloaded > 0
+      ? downloaded + ' 张'
+      : (downloadable > 0 ? '未下载 · ' + downloadable + ' 张可下载' : '缺失'),
+  }
 }
 
 /** @param {object[]} stories - 角色剧情目录。 @returns {object} 已下载数与待下载数。 */
@@ -1707,8 +1748,8 @@ function storyResourceInfo(stories) {
 const ROSTER_FILTERS = Object.freeze([
   { id: 'story', label: '有剧情', test: (character) => character.stories.length > 0 },
   { id: 'r18', label: '有 R18', test: (character) => character.stories.some((story) => story.key.startsWith('hmr_')) },
-  { id: 'voice', label: '有语音资源', test: (character) => rosterVoiceInfo(character).downloadable },
-  { id: 'skin', label: '有立绘', test: (character) => Array.isArray(character.roster?.skins) && character.roster.skins.length > 0 },
+  { id: 'voice', label: '有语音资源', test: (character) => rosterVoiceInfo(character, batchGroups[String(character.id)]?.voice).downloadable },
+  { id: 'skin', label: '有立绘', test: (character) => portraitResourceInfo(character).total > 0 },
 ])
 
 const ROSTER_SORTS = Object.freeze([
@@ -1874,8 +1915,8 @@ function rosterCard(character, index) {
   const body = el('span', 'pa-card-body')
   const name = el('span', 'pa-card-name')
   name.append(el('strong', '', character.name || '角色 ' + character.id), el('small', '', '#' + character.id))
-  const portraits = portraitEntries(character.roster?.skins).length
-  const voice = rosterVoiceInfo(character)
+  const portraitInfo = portraitResourceInfo(character)
+  const voice = rosterVoiceInfo(character, batchGroups[String(character.id)]?.voice)
   // 角色卡不按皮肤计数：皮肤只是额外立绘，不是另一个单位。
   const breakdown = groupStoriesBySeries(character.stories)
     .map((group) => `${group.label} ${group.items.length}`)
@@ -1892,7 +1933,13 @@ function rosterCard(character, index) {
   // 四类资源压成一行状态点，缺口另占一行摘要：同一网格行里的卡片不会因为
   // 某个角色缺资源而被撑高，逐项数值留在 title 与 aria-label 里。
   const resources = [
-    { label: '立绘', ok: portraits > 0, complete: portraits > 0, value: portraits > 0 ? portraits + ' 张' : '缺失' },
+    {
+      label: '立绘',
+      ok: portraitInfo.ok,
+      pending: portraitInfo.pending,
+      complete: portraitInfo.complete,
+      value: portraitInfo.text,
+    },
     {
       label: '语音',
       ok: voice.available,
@@ -2045,14 +2092,19 @@ function renderFilterSheet() {
 /* ---------------- detail ---------------- */
 /** @param {number} index - 角色下标。 @returns {void} */
 function setDetailHeader(character, index) {
-  const portraits = portraitEntries(character.roster?.skins).length
-  const voice = rosterVoiceInfo(character)
+  const portraitInfo = portraitResourceInfo(character)
+  const voice = rosterVoiceInfo(character, batchGroups[String(character.id)]?.voice)
   const storyCount = character.stories?.length ?? 0
   const breakdown = groupStoriesBySeries(character.stories)
     .map((group) => `${group.label} ${group.items.length}`)
     .join(' · ')
+  const portraitText = portraitInfo.downloaded > 0
+    ? `${portraitInfo.downloaded} 张立绘`
+    : (portraitInfo.downloadable > 0
+      ? `立绘未下载 · ${portraitInfo.downloadable} 张可下载`
+      : '没有立绘')
   dom.detailName.textContent = characterName(character)
-  dom.detailSub.textContent = `#${character.id} · ${portraits} 张立绘 · ${voice.text}`
+  dom.detailSub.textContent = `#${character.id} · ${portraitText} · ${voice.text}`
     + (character.stories.length > 0
       ? ` · ${character.stories.length} 段剧情（${breakdown}）`
       : ' · 没有剧情')
@@ -2074,7 +2126,7 @@ function updateDetailDownloads(character) {
   const stories = storyGroups[id] || { story: [], r18: [] }
   const storyInfo = storyResourceInfo(character.stories)
   const r18Info = storyResourceInfo(character.stories.filter(isR18Story))
-  const voice = rosterVoiceInfo(character)
+  const voice = rosterVoiceInfo(character, groups.voice)
   dom.dlSprites.disabled = groups.sprites.length === 0
   dom.dlVoice.disabled = groups.voice.length === 0
   dom.dlStory.disabled = !character.stories.length
@@ -3526,8 +3578,8 @@ function fillStats(manifestGame) {
   const stats = archive.stats
   const withStories = archive.characters.filter((character) => character.stories.length > 0).length
   const portraits = archive.characters.reduce((total, character) => total + portraitEntries(character.roster?.skins).length, 0)
-  const voices = archive.characters.reduce((total, character) => total + rosterVoiceInfo(character).count, 0)
-  const voiceDownloadable = archive.characters.filter((character) => rosterVoiceInfo(character).downloadable).length
+  const voices = archive.characters.reduce((total, character) => total + rosterVoiceInfo(character, batchGroups[String(character.id)]?.voice).count, 0)
+  const voiceDownloadable = archive.characters.filter((character) => rosterVoiceInfo(character, batchGroups[String(character.id)]?.voice).downloadable).length
   dom.storyStats.textContent = `主线 ${stats.mainChapters} 章 ${stats.mainEpisodes} 集 · 支线 ${stats.sideChapters} 篇 ${stats.sideEpisodes} 集`
   dom.rosterStats.textContent = `${stats.characters} 名角色 · ${withStories} 名有剧情 · ${portraits} 张立绘 · 已下载 ${voices} 条语音 · ${voiceDownloadable} 名可下载语音`
   // 顶栏状态只在异常时出现：资料完整时没有要说的，写「本机离线」只是噪声。

@@ -77,9 +77,9 @@ test('characterBatchGroups:voiceGroups 与已下载索引组去重', () => {
   assert.deepEqual(groups['1001'].voice, ['outv_100100100'])
 })
 
-test('characterBatchGroups:只过滤已完成且有文件的语音与立绘组', () => {
+test('characterBatchGroups:语音文档已入库时过滤已完成且有文件的语音与立绘组', () => {
   const groups = characterBatchGroups(
-    [{ id: '1001', roster: { ...roster, voiceGroups: [
+    [{ id: '1001', roster: { ...roster, voice: { count: 3 }, voiceGroups: [
       'outv_100100100', 'hmn_10010010001', 'hmn_10010010002', 'hmr_10010010011',
     ] } }],
     [
@@ -100,6 +100,27 @@ test('characterBatchGroups:只过滤已完成且有文件的语音与立绘组',
     sprites: ['CharaStand100100100G', 'CharaStand100100100X'],
     voice: ['hmn_10010010001', 'hmr_10010010011', 'outv_100100100'],
   })
+})
+
+test('characterBatchGroups:语音文档没入库时保留图鉴语音的下载入口', () => {
+  // 增量下载可能只把 `outv_` 语音文件写进索引，语音文档仍是空的；页面会显示
+  // “未下载 · N 组可下载”，此时不能因为组已完成就禁用下载按钮。
+  const groups = characterBatchGroups(
+    [{ id: '1001', roster: { ...roster, voice: null, voiceGroups: ['outv_100100100'] } }],
+    [{ kind: 'voice', group: 'outv_100100100', complete: true, files: [{ path: 'voice.m4a' }] }],
+  )
+
+  assert.deepEqual(groups['1001'].voice, ['outv_100100100'])
+})
+
+test('characterBatchGroups:没有语音文档的剧情语音下载后不再显示待下载', () => {
+  // `hmr_`/`hmn_` 剧情语音不生成语音文档，文件齐全就是已下载。
+  const groups = characterBatchGroups(
+    [{ id: '1001', roster: { ...roster, voice: null, voiceGroups: ['hmr_10010010011'] } }],
+    [{ kind: 'voice', group: 'hmr_10010010011', complete: true, files: [{ path: 'voice.m4a' }] }],
+  )
+
+  assert.deepEqual(groups['1001'].voice, [])
 })
 
 test('characterBatchGroups:没有 roster 的旧角色返回空分组,不猜资源名', () => {

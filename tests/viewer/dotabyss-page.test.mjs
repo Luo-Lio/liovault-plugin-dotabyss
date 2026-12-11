@@ -14,6 +14,7 @@ import {
 import { characterStoryGroups } from '../../viewer/app/games/dotabyss/dotabyss-batch.js'
 import { isR18Story } from '../../viewer/app/games/dotabyss/dotabyss-story-series.js'
 import { pendingTaskProgress } from '../../viewer/app/games/dotabyss/dotabyss-tasks.js'
+import { portraitEntries } from '../../viewer/app/games/dotabyss/character-gallery.js'
 
 const html = readFileSync(new URL('../../viewer/app/games/dotabyss/index.html', import.meta.url), 'utf8')
 const css = readFileSync(new URL('../../viewer/app/games/dotabyss/page.css', import.meta.url), 'utf8')
@@ -92,6 +93,22 @@ test('角色资源:可下载语音不冒充已下载,剧情按可播放数显示
   assert.equal(voiceDownloaded.available, true)
   assert.equal(voiceDownloaded.text, '3 条语音')
 
+  const voiceGroupsDone = rosterVoiceInfo(
+    { roster: { voice: null, voiceGroups: ['hmr_100000001'] } },
+    [],
+  )
+  assert.equal(voiceGroupsDone.available, true)
+  assert.equal(voiceGroupsDone.downloadable, false)
+  assert.equal(voiceGroupsDone.text, '1 组语音已下载')
+
+  const voiceGroupsPending = rosterVoiceInfo(
+    { roster: { voice: null, voiceGroups: ['hmr_100000001', 'outv_100000001'] } },
+    ['outv_100000001'],
+  )
+  assert.equal(voiceGroupsPending.available, false)
+  assert.equal(voiceGroupsPending.downloadable, true)
+  assert.equal(voiceGroupsPending.text, '未下载 · 1 组可下载')
+
   const noPlayable = storyResourceInfo([{ playable: false }, { playable: false }])
   assert.equal(noPlayable.pending, true)
   assert.equal(noPlayable.complete, false)
@@ -105,6 +122,51 @@ test('角色资源:可下载语音不冒充已下载,剧情按可播放数显示
   const fullyPlayable = storyResourceInfo([{ playable: true }, { playable: true }])
   assert.equal(fullyPlayable.complete, true)
   assert.equal(fullyPlayable.text, '2 段')
+})
+
+test('角色资源:只有图标不算立绘已下载', () => {
+  const { portraitResourceInfo } = extractLocalFunctions(['portraitResourceInfo'], {
+    portraitEntries,
+    assetUrl: (path) => path || '',
+  })
+  const iconOnly = portraitResourceInfo({
+    roster: {
+      skins: [{
+        label: '基本',
+        art_id: '111901001',
+        variants: { G: {
+          art_id: '111901001G',
+          key: 'CharaStand111901001G.prefab',
+          image: null,
+          scene: null,
+          icon: 'icon.png',
+        } },
+      }],
+    },
+  })
+  assert.equal(iconOnly.downloaded, 0)
+  assert.equal(iconOnly.downloadable, 1)
+  assert.equal(iconOnly.pending, true)
+  assert.equal(iconOnly.text, '未下载 · 1 张可下载')
+
+  const downloaded = portraitResourceInfo({
+    roster: {
+      skins: [{
+        label: '基本',
+        art_id: '100100100',
+        variants: { G: {
+          art_id: '100100100G',
+          key: 'CharaStand100100100G.prefab',
+          image: 'assets/chara.png',
+          scene: null,
+          icon: 'icon.png',
+        } },
+      }],
+    },
+  })
+  assert.equal(downloaded.downloaded, 1)
+  assert.equal(downloaded.complete, true)
+  assert.equal(downloaded.text, '1 张')
 })
 
 test('角色详情:已全部可播时剧情入口仍启用并标记完成', () => {
@@ -217,8 +279,8 @@ test('角色下载:已全部可播时提示完成,无剧情时提示没有可下
 })
 
 test('页面:角色筛选与卡片摘要按实际下载状态显示', () => {
-  assert.match(js, /label: '有语音资源', test: \(character\) => rosterVoiceInfo\(character\)\.downloadable/u)
-  assert.match(js, /const voiceDownloadable = archive\.characters\.filter\(\(character\) => rosterVoiceInfo\(character\)\.downloadable\)\.length/u)
+  assert.match(js, /label: '有语音资源', test: \(character\) => rosterVoiceInfo\(character, batchGroups\[String\(character\.id\)\]\?\.voice\)\.downloadable/u)
+  assert.match(js, /const voiceDownloadable = archive\.characters\.filter\(\(character\) => rosterVoiceInfo\(character, batchGroups\[String\(character\.id\)\]\?\.voice\)\.downloadable\)\.length/u)
   assert.match(js, /已下载 \$\{voices\} 条语音 · \$\{voiceDownloadable\} 名可下载语音/u)
   assert.match(js, /resources\.filter\(\(resource\) => !resource\.complete\)/u)
   assert.match(js, /Number\(right\.label === '语音'\) - Number\(left\.label === '语音'\)/u)

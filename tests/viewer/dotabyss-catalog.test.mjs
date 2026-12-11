@@ -163,6 +163,7 @@ function rosterDoc() {
       },
     }],
     live2d: [{ id: 'l2d_10010010012', path: 'live2d/l2d_10010010012.json' }],
+    live2dGroups: [],
     voice: { path: 'voices/ch1.json', count: 4 },
     voiceGroups: ['hmn_10010010001', 'hmr_10010010011', 'outv_100100100'],
   }

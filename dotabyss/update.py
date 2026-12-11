@@ -24,6 +24,7 @@ from typing import Any, Callable
 
 from .catalog import Catalog, parse_catalog
 from .module import (
+    MANIFEST_RULES_VERSION,
     OFFICIAL_CDN,
     SOURCE_MODE_OFFICIAL,
     _asset_version,
@@ -492,8 +493,43 @@ def refresh_download_manifest(
     )
     check_cancel()
     if candidate.source != "official":
-        notify("merge", "公开目录没有新增素材")
-        return f"已是最新 {candidate.asset_version[:12]}", {}, candidate
+        rules_stale = (
+            not isinstance(previous, dict)
+            or not isinstance(previous.get("entries"), list)
+            or int(previous.get("rules_version") or 0) != MANIFEST_RULES_VERSION
+        )
+        if not rules_stale:
+            notify("merge", "公开目录没有新增素材")
+            return f"已是最新 {candidate.asset_version[:12]}", {}, candidate
+        # 资源版本没变、公开目录也没有新增键，但清单投影规则升级了：仍要按
+        # 现有目录重建一次，否则 rules_version 会一直落后，旧投影里漏掉的
+        # 条目也不会补进清单。
+        notify("export", "规则版本变化，按现有目录重建清单投影…")
+        check_cancel()
+        doc, _module = load_local_snapshot(
+            catalog_path=candidate.path,
+            source_mode=SOURCE_MODE_OFFICIAL,
+            cdn_base=cdn or OFFICIAL_CDN,
+            asset_version=candidate.asset_version,
+            export_cache_dir=Path(cache_dir),
+            require_master_data=False,
+        )
+        from core.fsutil import atomic_write_json
+        from collector.download_index import merge_bundle_measurements
+
+        if previous is not None:
+            merge_bundle_measurements(previous, doc)
+        new = str(doc.get("source_asset_version") or "")
+        if old == new and not _manifest_projection_changed(previous, doc):
+            notify("merge", "公开清单与本地一致")
+            return f"已是最新 {new[:12]}", doc, candidate
+        if not write:
+            notify("merge", "清单投影需重建")
+            return f"清单需重建 {new[:12]}", doc, candidate
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(target, doc)
+        notify("publish", f"清单已重建 → {new[:12]}")
+        return f"清单已重建 {new[:12]}（资源版本未变）", doc, candidate
 
     notify("export", "按公开目录补充新增素材…")
     check_cancel()

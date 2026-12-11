@@ -865,6 +865,11 @@ export class CharacterGallery {
         failures.push('头像读取失败：' + message(error))
       }
     }
+    if (variant.key) {
+      this.showEmpty('立绘未下载，点击角色页上方的「立绘」按钮下载。')
+      this.syncFaceChips(null)
+      return
+    }
     this.showEmpty((failures.length > 0 ? failures.join('；') + '；' : '') + '这张立绘没有可用的文件。')
     this.syncFaceChips(null)
   }

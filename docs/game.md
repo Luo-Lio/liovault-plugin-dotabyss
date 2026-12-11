@@ -114,15 +114,15 @@ DOTABYSS 的音效、BGM、语音与背景语音都由 CRI ADX2 承载，catalog
 
 ## 角色鉴赏目录
 
-角色目录以主数据为基础，而不是只取剧情登场角色：`m_characters` 的角色全部进目录，`m_character_skins` 的衣装按九位立绘 id 合并。派生阶段还会扫一遍当前代际索引，把已有 `CharaStand` 或 `CharaIcon`、但主数据尚未登记的新 art id 补进 `roster`。这类条目先从结构化剧情的 `charaload` 提取角色名：同角色剧情里的名字优先，没有时跨角色剧情里的名字至少出现两次才采用；名字末尾的 `（NPC）` 会归一，`シエナ<...>` 这类衣装后缀保留。剧情里也找不到名字时才写成「角色 &lt;id&gt;」。发生补充时 `catalog.json` 的 `metadataSource` 标 `official_catalog`，否则仍是 `master_data`。同一 `art_id` 的 G 版与 X 版是同一套衣装的常态与 X 版立绘，不同 `art_id` 是皮肤。派生结果写进 `catalog.json` 的 `roster` 字段；旧字段 `characters` 仍只含剧情登场角色，供章节列表使用。
+角色目录以官方 catalog 的 `UnitResourceAsset` 为准，而不是只取剧情登场角色或本机已下载内容：官方目录当前声明 117 个 art id，派生阶段按九位 id 合并衣装后写进 `catalog.json` 的 `roster`，当前库为 98 行。`m_characters` 的角色名与 `m_character_skins` 的衣装标签仍取本机主数据；本机索引里已有、主数据尚未登记的资源也会并入。每个条目登记 `CharaStand`、`UnitResourceAsset` 的立绘键与 `CharaIcon/M` 头像，本机已下载的图片与分层场景写路径，未下载的只保留资源键，页面据此显示「未下载 · N 张可下载」。图标只作头像回退，不计入立绘已下载数；只有合成图或分层场景才算这套立绘已入库。官方目录不含角色名文本，名字仍从主数据取；主数据缺该角色时先从已导出的结构化剧情 `charaload` 补：同角色剧情里的名字优先，没有时跨角色剧情里的名字至少出现两次才采用；名字末尾的 `（NPC）` 会归一，`シエナ<...>` 这类衣装后缀保留。剧情里也找不到名字时才写成「角色 &lt;id&gt;」，例如只有图标与立绘、没有剧情脚本的 `116501001`。同一 `art_id` 的 G 版与 X 版是同一套衣装的常态与 X 版立绘，不同 `art_id` 是皮肤。发生补充时 `catalog.json` 的 `metadataSource` 标 `official_catalog` 或 `official_script`，否则仍是 `master_data`。旧字段 `characters` 仍只含剧情登场角色，供章节列表使用。
 
-目录里的 `skins` 按 `art_id` 排序，界面再按 `order` 重排，每套衣装带 `label` 与 `order`；`variants` 里 G 与 X 各自给出 `image`（合成图）、`scene`（分层场景）与 `icon`（头肩像）。三者都是代际内相对路径，缺哪一项都由界面按可用项回退。`live2d` 按九位立绘 id 归组，模型号形如 `l2d_10040100012`，同一个立绘的多套动作版本全部列出；目录仍保留这些模型供采集核对，角色详情不再展示动态立绘页签。
+目录里的 `skins` 按 `art_id` 排序，界面再按 `order` 重排，每套衣装带 `label` 与 `order`；`variants` 里 G 与 X 各自给出 `image`（合成图）、`scene`（分层场景）与 `icon`（头肩像）。三者都是代际内相对路径，缺哪一项都由界面按可用项回退。`live2d` 按九位立绘 id 归组，模型号形如 `l2d_10040100012`，同一个立绘的多套动作版本全部列出；目录仍保留这些模型供采集核对，角色详情不再展示动态立绘页签。每行还带 `live2dGroups`，从官方 catalog 的 `l2d_<art>...prefab` 汇总本机尚未导出的模型 id；角色页把它并入立绘下载分组，下载后再替换成真实 `live2d` 条目。增量观看清单只保留文件路径，条目里的字节数记 0 表示未知大小；立绘与语音的可用性判断不会把这种条目当成 0 字节文件丢掉，上一轮按需下载的素材在后续增量目录里仍能显示。
 
 DOTABYSS 不存在「同一角色换装即另一个单位」的情况：皮肤只是同一角色的额外立绘，剧情也已经按角色合并。详情页因此不再有衣装分类，顶部保留角色切换；立绘面板把「皮肤 × 版本」展平成一张张立绘条目（`portraitEntries`，双版本的皮肤才带 `· 常态 G` / `· X 版` 后缀），点击即在舞台预览；剧情行不再标所属衣装，页面也不再统计每套皮肤名下的剧情条数（`dotabyss-story-series.js` 里的 `storyArtId` 与 `skinStoryCounts` 已删除）。角色卡始终按角色列出，资源轨里的立绘数按展平后的张数计。
 
-本机主数据缺失，或主数据落后于官方 catalog 时，派生阶段都会按官方 catalog 里的九位立绘 id 与 `CharaIcon` 条目补 `roster`。上一代已有同一 art id 时沿用原角色 id 与名字，并补上新增的 G/X 图标；匹配不到的新 art id 单独成条，先从剧情 `charaload` 回填名字；同角色剧情里的名字优先，跨角色剧情里的名字需重复出现，NPC 后缀会归一。仍找不到才写成「角色 &lt;id&gt;」，`metadataSource` 标 `official_catalog`。主数据可用时，只有发生补充才这样标记，其余派生文件仍按主数据生成；没有主数据但有上一代时，`stories`、`characters`、`ui` 与 `live2d` 等派生文件沿用上一代内容。
+上一代已有同一 art id 时沿用原角色 id 与名字，并补上新增的 G/X 图标；官方目录后来给出 `CharaStand` 预制体时，把它替换掉先前的图标键，作为立绘下载入口。匹配不到的新 art id 单独成条，名字按上一段从脚本回填；仍找不到才写成「角色 &lt;id&gt;」，`metadataSource` 标 `official_catalog`。主数据可用时，只有发生补充才这样标记，其余派生文件仍按主数据生成；没有主数据但有上一代时，`stories`、`characters`、`ui` 与 `live2d` 等派生文件沿用上一代内容。
 
-干净机器没有上一代可比对时，派生阶段直接用当前代际已导出的官方剧情脚本重建：标题取脚本 `title` 指令，占位标题（`タイトル` 开头）回退到角色名或剧情 key；`hmr`、`hmn`、`men` 的剧情 key 前九位是角色 art id，脚本里匹配的 `charaload` 提供角色名与 G/X 立绘。角色壳从官方 catalog 的 `UnitResourceAsset` 与 `CharaIcon` 地址生成，再按 `charaload` 回填名字，这条路径的 `metadataSource` 标 `official_script`。没有脚本也没有官方资源时产出空目录，不再要求先在命令行建下载清单或先装游戏。名字的权威来源仍是本机 `DownloadCache` 的 `m_characters`；`charaload` 在官方脚本里，公开 catalog 只提供资源地址与图标，不包含角色名文本。
+干净机器没有上一代可比对时，派生阶段直接用当前代际已导出的官方剧情脚本重建：标题取脚本 `title` 指令，占位标题（`タイトル` 开头）回退到角色名或剧情 key；`hmr`、`hmn`、`men` 的剧情 key 前九位是角色 art id，脚本里匹配的 `charaload` 提供角色名与 G/X 立绘。角色壳从官方 catalog 的 `UnitResourceAsset`、`CharaStand` 与 `CharaIcon` 地址生成，再按 `charaload` 回填名字，这条路径的 `metadataSource` 标 `official_script`。没有脚本也没有官方资源时产出空目录，不再要求先在命令行建下载清单或先装游戏。名字的权威来源仍是本机 `DownloadCache` 的 `m_characters`；`charaload` 在官方脚本里，公开 catalog 只提供资源地址、立绘键与图标，不包含角色名文本。
 
 角色语音单独占一个 `character-voice` 段，资源键是 `Assets/Project/LazyAssets/General/Sound/Cri/PC/workunit_outgame_voice/charavoice/outv_<九位立绘 id>.acb`。一个 ACB 装该角色的全部 35～36 条 cue，导出沿用音频链路，每条 cue 一个 M4A；派生阶段按角色写 `voices/<character_id>.json`，`catalog.json` 的 `roster[].voice` 只记路径与条数。分组在派生时定序：日常、互动、养成、战斗、季节、酒馆，界面不再重排；详情页只按组做筛选（胶囊上带条数），不改变组序与组内顺序。cue 的中文标签按名称表与前缀拼序号，未登记的 cue 保留原名。
 
@@ -130,7 +130,9 @@ DOTABYSS 不存在「同一角色换装即另一个单位」的情况：皮肤�
 
 这批 cue 有 `obtain`、`battle_victory` 这类通用名，与剧情音效同名。派生阶段建剧情音频索引时跳过 `character-voice` 条目，避免角色语音顶掉剧情的 `obtain`。
 
-当前库 g0022 收录 93 名角色，其中 89 名已有图鉴语音，89 名能从官方目录取到语音组。此前缺失的 5 个 `outv_` 包不是目录缺项，而是下载时用了 TLS 1.2，被 CloudFront 统一返回 403；官方采集改用 TLS 1.3 后 5 个包都返回 200 并已入库。未收录图鉴语音的角色在目录里 `voice` 为 `null`，但只要有 `voiceGroups`，界面仍显示可下载组数，不会误报「没有可下载的语音」。
+当前库 g0024 的 `roster` 为 98 行、117 套衣装，其中 93 行能从官方目录取到语音组，89 行已有图鉴语音，93 行登记了可下载的 Live2D 模型组。此前缺失的 5 个 `outv_` 包不是目录缺项，而是下载时用了 TLS 1.2，被 CloudFront 统一返回 403；官方采集改用 TLS 1.3 后 5 个包都返回 200 并已入库。未收录图鉴语音的角色在目录里 `voice` 为 `null`，但只要有 `voiceGroups` 或 `live2dGroups`，界面仍显示可下载组数，不会误报「没有可下载的语音」或「没有动态立绘」。语音文档只收录 `outv_` 图鉴语音；`hmn_`/`hmr_` 剧情语音不生成文档，文件齐全后按组显示「已下载」。图鉴语音文件已进索引但文档还没生成时，页面保留这组下载入口，避免按钮被误禁用。
+
+剧情目录同样以官方 catalog 为准：派生阶段把官方 bundle 提示里的剧情键并入 `stories`，本代还没下载脚本的章节先生成占位行（标题「剧情 &lt;key&gt;」、`catalog: true`），进入主线、支线或角色剧情，页面可提交本章下载；脚本下载后由 `_ScriptSupplementedMasterData` 换成脚本标题与 `charaload` 角色名，局部合并会保留上一代没有的 `catalog` 占位，不会在基础资料更新时又把新章节藏起来。角色章没有立绘时先用头像作为列表头像，再按下载入口补齐立绘。`116501001` 这类官方只有图标与立绘、没有剧情脚本的角色不会凭空生成剧情、语音或 Live2D。
 
 ## 放映厅分组
 
