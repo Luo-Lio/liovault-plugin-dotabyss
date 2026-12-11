@@ -43,13 +43,14 @@ class _Fake:
         return self.data
 
 
-def _tree(emission=True, position=(0.0, 0.0, 0.0), scale=(1.0, 1.0, 1.0)):
+def _tree(emission=True, position=(0.0, 0.0, 0.0), scale=(1.0, 1.0, 1.0), tint=None):
     """构造一棵 ``根 → Pos → 粒子节点`` 的预制体对象树。
 
     Args:
         emission: 粒子层是否启用发射。
         position: ``Pos`` 节点的局部位移。
         scale: ``Pos`` 节点的局部缩放。
+        tint: 粒子节点材质颜色脚本的数据；``None`` 时不挂这个组件。
 
     Returns:
         tuple: ``(对象表, 贴图)``。
@@ -110,8 +111,10 @@ def _tree(emission=True, position=(0.0, 0.0, 0.0), scale=(1.0, 1.0, 1.0)):
     objects = []
     objects += node(1, 11, "NovelEF_Demo", [], 0, [21], {})
     objects += node(2, 21, "Pos", [], 11, [31], {"position": position, "scale": scale})
-    objects += node(3, 31, "BT_Light", [32, 33], 21, [], {})
+    objects += node(3, 31, "BT_Light", [32, 33, *([34] if tint is not None else [])], 21, [], {})
     objects += [particles, renderer, material, texture]
+    if tint is not None:
+        objects.append(_Fake("MonoBehaviour", 34, tint))
     return objects, texture
 
 
@@ -183,6 +186,24 @@ def test_export_effect_walks_layers_and_writes_textures(monkeypatch):
     assert layer["initial"]["startSize"]["scalar"] == 1.5
     assert layer["emission"]["rateOverTime"]["scalar"] == 10.0
     assert set(dict(exported.images)) == {layer["file"]}
+
+
+def test_export_effect_writes_material_tint(monkeypatch):
+    """粒子节点的材质颜色脚本写进层 ``tint``,供播放层染色。"""
+    from games.dotabyss.effects import export_effect
+
+    objects, _texture = _tree(tint={
+        "_mainTexColor": {"r": 1.0, "g": 0.5, "b": 0.25, "a": 0.75},
+        "_emissionMapColor": {"r": 2.0, "g": 2.0, "b": 2.0, "a": 1.0},
+    })
+    _install(monkeypatch, objects)
+
+    exported = export_effect(b"bundle", EFFECT)
+    document = json.loads(exported.document)
+    assert document["layers"][0]["tint"] == {
+        "main": [1.0, 0.5, 0.25, 0.75],
+        "emission": [2.0, 2.0, 2.0, 1.0],
+    }
 
 
 def test_export_effect_writes_placeholder_when_no_layer_emits(monkeypatch):

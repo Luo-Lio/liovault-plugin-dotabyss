@@ -166,7 +166,7 @@ test('场景:分层立绘的阴影挂到 Body 而不是最底层图层', async (
   assert.deepEqual(base.map((layer) => layer.name), ['Pose/Body'])
 })
 
-test('场景:角色载入不请求图层,登台后按表情与姿势惰性载入', async () => {
+test('场景:载入时预载表情层,Body 与 BackContent 登台后惰性载入', async () => {
   const { scene, player } = harness()
   player.story.actors.chara_1 = { file: '/body.png', scene: '/scene.json' }
   player.portraitScene = async () => ({
@@ -197,7 +197,11 @@ test('场景:角色载入不请求图层,登台后按表情与姿势惰性载入
 
   assert.equal(record.el.hidden, true)
   assert.equal(body.file, '/body.png')
-  for (const layer of [body, back, normal, normalClosed, happy, happyClosed, pose1Body, pose1Normal, pose1Happy]) {
+  // 表情层在载入时就预载（隐藏的 img 照样发请求），Body/BackContent 仍惰性。
+  for (const layer of [normal, normalClosed, happy, happyClosed, pose1Normal, pose1Happy]) {
+    assert.equal(layer.el.src, layer.file)
+  }
+  for (const layer of [body, back, pose1Body]) {
     assert.equal(layer.el.src, '')
   }
 
@@ -205,26 +209,26 @@ test('场景:角色载入不请求图层,登台后按表情与姿势惰性载入
   assert.equal(body.el.src, '/body.png')
   assert.equal(back.el.src, '/back.png')
   assert.equal(normal.el.src, '/normal.png')
-  assert.equal(normalClosed.el.src, '')
-  assert.equal(happy.el.src, '')
-  assert.equal(happyClosed.el.src, '')
+  assert.equal(normalClosed.el.src, '/normal-closed.png')
+  assert.equal(happy.el.src, '/happy.png')
+  assert.equal(happyClosed.el.src, '/happy-closed.png')
   assert.equal(pose1Body.el.src, '')
 
   await run(scene, 'charaface', ['chara_1', 'FaceHappy'])
   assert.equal(normal.el.hidden, true)
   assert.equal(happy.el.src, '/happy.png')
-  assert.equal(happyClosed.el.src, '')
+  assert.equal(happyClosed.el.src, '/happy-closed.png')
 
   await run(scene, 'charaface', ['chara_1', 'EyeClosed'])
   assert.equal(happy.el.hidden, true)
   assert.equal(happyClosed.el.hidden, false)
   assert.equal(happyClosed.el.src, '/happy-closed.png')
-  assert.equal(normalClosed.el.src, '')
+  assert.equal(normalClosed.el.src, '/normal-closed.png')
 
   await run(scene, 'charapose', ['chara_1', '2'])
   assert.equal(pose1Body.el.src, '/pose1-body.png')
   assert.equal(pose1Happy.el.src, '/pose1-happy.png')
-  assert.equal(pose1Normal.el.src, '')
+  assert.equal(pose1Normal.el.src, '/pose1-normal.png')
 
   const happyWrites = happy.el.srcAssignments.length
   scene.ensureLayerLoaded(happy)
@@ -232,7 +236,7 @@ test('场景:角色载入不请求图层,登台后按表情与姿势惰性载入
   assert.equal(happy.el.srcAssignments.length, happyWrites)
 })
 
-test('场景:未登台角色的表情与姿势变化不会载入任何图层', async () => {
+test('场景:未登台角色只预载表情层,Body 与姿势图层不载入', async () => {
   const { scene, player } = harness()
   player.story.actors.chara_waiting = { file: '/body.png', scene: '/scene.json' }
   player.portraitScene = async () => ({
@@ -249,7 +253,8 @@ test('场景:未登台角色的表情与姿势变化不会载入任何图层', a
 
   assert.equal(record.el.hidden, true)
   assert.equal(record.layers[0].el.src, '')
-  assert.equal(record.layers[1].el.src, '')
+  // 表情层是例外：载入时已预载，未登台也一样。
+  assert.equal(record.layers[1].el.src, '/happy.png')
   assert.equal(record.layers[2].el.src, '')
 })
 
@@ -413,6 +418,46 @@ test('场景:objectmotion / balloonload / l2dlipsyncmode 显式处理但不改�
   assert.equal(await run(scene, 'balloonload', []), true)
   assert.equal(await run(scene, 'l2dlipsyncmode', ['multi']), true)
   assert.equal(JSON.stringify(record.el.style), before)
+})
+
+test('场景:charamove 的 EaseOut/Linear 是相对位移,Set 与 Target 是绝对目标', async () => {
+  const { scene } = harness()
+  const record = actor(scene)
+
+  await run(scene, 'charamove', ['chara_1', 'Set', 'X', '400', '0'])
+  assert.equal(record.x, 400)
+
+  await run(scene, 'charamove', ['chara_1', 'EaseOut', 'X', '-20', '0.8'])
+  assert.equal(record.x, 380)
+
+  await run(scene, 'charamove', ['chara_1', 'Linear', 'Y', '-100', '0.5'])
+  assert.equal(record.y, -50)
+
+  await run(scene, 'charamove', ['chara_1', 'LinearTarget', 'X', '0', '0.5'])
+  assert.equal(record.x, 0)
+
+  await run(scene, 'charamove', ['chara_1', 'EaseOutTarget', 'X', '-300', '0.3'])
+  assert.equal(record.x, -300)
+})
+
+test('场景:charaMask 按窗口裁图层而不是 0 尺寸的 body', async () => {
+  const { scene } = harness()
+  const record = actor(scene)
+  const layerEl = new FakeElement('img')
+  record.layers.push({
+    el: layerEl, x: -300, y: -400, width: 600, height: 800, name: 'Pose/Body', file: '/body.png',
+  })
+
+  await run(scene, 'charamask', ['chara_1', '450', '0'])
+  // 窗口宽 450、半宽 225：图层左右边缘各超出 75。
+  assert.match(layerEl.style.clipPath, /inset\(0 calc\(75 \* var\(--dotabyss-unit\)\) 0 calc\(75 \* var\(--dotabyss-unit\)\)\)/u)
+  assert.equal(record.body.style.clipPath, undefined)
+
+  await run(scene, 'charamask', ['chara_1', '1536', '1536'])
+  assert.equal(layerEl.style.clipPath, '')
+
+  await run(scene, 'charamask', ['chara_1', '0', '0'])
+  assert.match(layerEl.style.clipPath, /inset\(0 calc\(300 \* var\(--dotabyss-unit\)\) 0 calc\(300 \* var\(--dotabyss-unit\)\)\)/u)
 })
 
 test('场景:charaload 挂载 Spine,reset 与 objectdelete 都销毁 viewer', async () => {

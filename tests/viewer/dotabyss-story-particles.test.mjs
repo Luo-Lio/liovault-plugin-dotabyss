@@ -5,6 +5,7 @@ import {
   particleRandom,
   particleSample,
   particleSeeds,
+  particleTint,
   sizeScale,
 } from '../../viewer/app/core/story-particles.js'
 
@@ -177,6 +178,23 @@ test('演出粒子:尺寸缩放按 scalingMode 取层级', () => {
   assert.deepEqual(sizeScale({}), [1, 1])
 })
 
+test('演出粒子:染色按材质色乘起始色,自发光折成强度', () => {
+  const tinted = particleTint({
+    tint: { main: [1, 0.5, 0.25, 0.5], emission: [2, 2, 2, 1] },
+    initial: { startColor: { maxColor: { r: 0.8, g: 1, b: 1, a: 0.8 } } },
+  })
+  assert.deepEqual(tinted, { r: 0.8, g: 0.5, b: 0.25, a: 0.4, glow: 1 })
+
+  // 没有 tint 的旧文档按白色处理，只剩起始色。
+  assert.deepEqual(
+    particleTint({ initial: { startColor: { maxColor: { r: 1, g: 1, b: 1, a: 0.3 } } } }),
+    { r: 1, g: 1, b: 1, a: 0.3, glow: 0 },
+  )
+  // 超出 0–1 的材质色钳住；自发光强度 = 三通道均值的一半并封顶在 1。
+  assert.equal(particleTint({ tint: { main: [2, 1, 1, 2], emission: [0, 0, 0, 1] }, initial: {} }).a, 1)
+  assert.ok(Math.abs(particleTint({ tint: { main: [1, 1, 1, 1], emission: [0.6, 0.3, 0, 1] }, initial: {} }).glow - 0.15) < 1e-9)
+})
+
 test('演出特效文档:合法文档通过白名单', () => {
   const parsed = parseEffect(document([layer()]), EXPECTED)
   assert.equal(parsed.pixelsPerUnit, 108)
@@ -185,6 +203,15 @@ test('演出特效文档:合法文档通过白名单', () => {
   assert.equal(parsed.layers[0].looping, false)
   assert.equal(parsed.layers[0].scalingMode, 0)
   assert.deepEqual(parsed.layers[0].localScale, [1, 1, 1])
+})
+
+test('演出特效文档:tint 透传,缺失时不带字段', () => {
+  const parsed = parseEffect(document([
+    layer({ tint: { main: [1, 0.5, 0.25, 0.75], emission: [0, 0, 0, 1] } }),
+    layer({ name: 'plain' }),
+  ]), EXPECTED)
+  assert.deepEqual(parsed.layers[0].tint, { main: [1, 0.5, 0.25, 0.75], emission: [0, 0, 0, 1] })
+  assert.equal('tint' in parsed.layers[1], false)
 })
 
 test('演出特效文档:缺 localScale 时按累积缩放补齐', () => {

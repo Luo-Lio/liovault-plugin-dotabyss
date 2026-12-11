@@ -216,6 +216,7 @@ export class StoryScene {
         pointerEvents: 'none',
       })
       body.append(container)
+      actor.spineBox = { el: container, x: -spineWidth / 2, width: spineWidth }
 
       const isCurrent = () => token === this.player.token && this.actors.get(id) === actor
       const noteSpine = (reason) => this.player.onSpineNotice?.(reason instanceof Error ? reason.message : String(reason))
@@ -355,6 +356,12 @@ export class StoryScene {
       const record = { ...layer, file: layer.file, el: image, loaded: false }
       actor.layers.push(record)
     }
+    // 表情层是小图，载入时先备好，切表情不用现等网络；Body 与 BackContent
+    // 体积大得多，仍按当前可见图层惰性载入。隐藏的 img 元素照样会发请求。
+    for (const faceLayer of actor.layers) {
+      if (/\/FaceContent\//u.test(faceLayer.name)) this.ensureLayerLoaded(faceLayer)
+    }
+    if (actor.maskWidth !== undefined) this.applyMask(actor, actor.maskLeft, actor.maskRight)
   }
 
   /**
@@ -406,6 +413,49 @@ export class StoryScene {
       // 隐藏角色只更新图层状态；登台时才为当前可见图层发起请求。
       if (show && !actor.el.hidden) this.ensureLayerLoaded(layer)
     }
+  }
+
+  /**
+   * 套上 ``charaMask`` 窗口：脚本左右两量之和是可见窗宽度，窗口以角色
+   * 锚点为中心（``1536,1536`` 全开，``0,0`` 全关）。maskTime 的动画暂不做，
+   * 直接落到终态。
+   *
+   * 裁剪逐图层做：角色根与 body 都是 0×0（定位靠锚点、图层各自有矩形），
+   * 把 clip-path 挂到 body 上会按 0 尺寸盒把整身裁掉。
+   *
+   * @param {object} actor - 角色。
+   * @param {number} left - 左量。
+   * @param {number} right - 右量。
+   * @returns {void}
+   */
+  applyMask(actor, left, right) {
+    actor.maskLeft = left
+    actor.maskRight = right
+    actor.maskWidth = Math.max(0, left + right)
+    for (const layer of actor.layers) this.clipLayer(actor, layer.el, layer.x, layer.width)
+    if (actor.spineBox) this.clipLayer(actor, actor.spineBox.el, actor.spineBox.x, actor.spineBox.width)
+  }
+
+  /**
+   * 按当前窗口裁单个图层元素；窗口全开或图层没有矩形时清除裁剪。
+   * @param {object} actor - 角色。
+   * @param {HTMLElement} el - 图层元素。
+   * @param {unknown} x - 图层左边缘（相对锚点，设计单位）。
+   * @param {unknown} width - 图层宽度（设计单位）。
+   * @returns {void}
+   */
+  clipLayer(actor, el, x, width) {
+    const maskWidth = actor.maskWidth
+    const leftEdge = Number(x) || 0
+    const layerWidth = Number(width) || 0
+    if (!(maskWidth < 3072) || !(layerWidth > 0)) {
+      el.style.clipPath = ''
+      return
+    }
+    const half = maskWidth / 2
+    const left = Math.max(0, -half - leftEdge)
+    const right = Math.max(0, leftEdge + layerWidth - half)
+    el.style.clipPath = `inset(0 ${px(right)} 0 ${px(left)})`
   }
 
   /**
@@ -593,7 +643,12 @@ export class StoryScene {
       if (!actor) return true
       if (op === 'charamove') {
         const field = String(a[2]).toLowerCase() === 'x' ? 'x' : 'y'
-        actor[field] = /Add|Relative/iu.test(a[1]) ? actor[field] + number(a[3]) : number(a[3])
+        // 模式语义：Set 与以 Target 结尾的是绝对目标，其余（EaseOut、Linear、
+        // EaseIn 等）给的是相对位移量。全脚本统计里带 Target 的值域与 Set
+        // 同级（±400 一类），不带 Target 的多为 ±100 以内的步进。
+        const mode = String(a[1] ?? '')
+        const absolute = /^Set$/iu.test(mode) || /Target$/iu.test(mode)
+        actor[field] = absolute ? number(a[3]) : actor[field] + number(a[3])
         await this.place(actor, number(a[4]), instant)
       } else if (op === 'charascale') {
         actor.scale = number(a[1], 1)
@@ -622,7 +677,7 @@ export class StoryScene {
       } else if (op === 'characolor') {
         actor.body.style.filter = `brightness(${Math.max(number(a[2], 255), number(a[3], 255), number(a[4], 255)) / 255})`
       } else if (op === 'charamask') {
-        actor.body.style.clipPath = `inset(0 ${px(Math.max(0, 1024 - number(a[1]) / 2))} 0)`
+        this.applyMask(actor, number(a[1]), number(a[2]))
       } else if (op === 'charareaction') {
         await this.shake(actor.body, 0, a[1] === 'Nod' ? 8 : a[1] === 'Hop' ? 20 : 40, number(a[2], 0.5), 1, instant)
       } else if (op === 'charaemo' || op === 'objectemo') {
