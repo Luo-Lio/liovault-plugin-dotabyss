@@ -1452,22 +1452,33 @@ class DotabyssModule:
         stories = _index_rows(previous.get("stories"), "key")
         for key in sorted(chapter_keys):
             row = merged_stories.get(key)
-            if not isinstance(row, Mapping) or not row.get("playable"):
+            if not isinstance(row, Mapping):
                 continue
             if base_stories.get(key) == row:
+                # 基础目录已经和本次合并结果一致时，撤掉上一轮补丁，避免旧行
+                # 一直盖在已经更新的基础目录上。
+                stories.pop(key, None)
                 continue
             program_path = str(row.get("program_path") or f"stories/{key}.json")
             target = root / "derived" / program_path
-            if not target.is_file():
-                payload = built.get(program_path)
-                if not isinstance(payload, bytes) or not payload:
-                    continue
-                files[f"derived/{program_path}"] = {
-                    "data": payload,
-                    "role": "text",
-                    "tags": ["story-program"],
-                    "ext": {"chapter": key},
-                }
+            payload = built.get(program_path)
+            if isinstance(payload, bytes) and payload:
+                try:
+                    current = target.read_bytes() if target.is_file() else None
+                except OSError:
+                    current = None
+                if current != payload:
+                    # 基础目录里的旧程序通常已经落盘；本次补进立绘或音频后
+                    # 程序必须原地替换，否则补丁行说可播放、播放层仍读旧程序。
+                    files[f"derived/{program_path}"] = {
+                        "data": payload,
+                        "role": "text",
+                        "tags": ["story-program"],
+                        "replace": target.is_file(),
+                        "ext": {"chapter": key},
+                    }
+            # 受阻章节也要发布缺件行：局部补齐后 missing 会变短，页面不能继续
+            # 显示基础目录里已经解决的缺件。
             stories[key] = dict(row)
         if stories:
             patch["stories"] = [stories[key] for key in sorted(stories)]
@@ -3361,6 +3372,20 @@ def _merge_roster_status(
     return row
 
 
+def _story_visual_missing(entry: Mapping[str, Any]) -> int:
+    """统计章节缺件里会阻断画面的条数。"""
+    missing = entry.get("missing")
+    if not isinstance(missing, list):
+        return 0
+    return sum(1 for item in missing if isinstance(item, str) and not _is_audio_missing(item))
+
+
+def _story_blocker_count(entry: Mapping[str, Any]) -> int:
+    """统计章节的阻断原因条数；坏数据按零条处理。"""
+    blockers = entry.get("blockers")
+    return len(blockers) if isinstance(blockers, list) else 0
+
+
 def _merge_partial_derived(
     previous: Mapping[str, bytes], current: Mapping[str, bytes]
 ) -> dict[str, bytes]:
@@ -3419,7 +3444,24 @@ def _merge_partial_derived(
                 (new, "current") if new_events > old_events else (old, "previous")
             )
         else:
-            chosen[key] = (old, "previous")
+            # 双方都受阻时不能无条件保留旧行：补齐部分立绘或背景后，本次的
+            # 缺件清单更短，继续留旧行会让页面永远显示已经解决的缺件。
+            old_events = _program_text_events(program(old, "previous"))
+            new_events = _program_text_events(program(new, "current"))
+            old_missing = _story_visual_missing(old)
+            new_missing = _story_visual_missing(new)
+            old_blockers = _story_blocker_count(old)
+            new_blockers = _story_blocker_count(new)
+            improves = (
+                new_events >= old_events
+                and (
+                    new_missing < old_missing
+                    or (new_missing == old_missing and new_blockers < old_blockers)
+                )
+            )
+            chosen[key] = (
+                (new, "current") if improves else (old, "previous")
+            )
 
     signatures: dict[tuple[str, str, str, int, int], str] = {}
     for key, (entry, _source) in chosen.items():

@@ -13,6 +13,10 @@ from typing import Any
 _ENTRY_FILE_FIELDS = ("path", "file", "file_path", "file_paths", "files")
 #: 酒馆章由三段脚本组成；页面与目录只暴露中段键，下载时要把同组脚本一起带上。
 _STORY_SEGMENT = re.compile(r"^(hmr_[0-9]+)([123])$")
+#: 立绘引用形如 ``111801001G``；只有这种完整 art id 才值得回查清单立绘。
+ART_REFERENCE_RE = re.compile(r"^[0-9]{9}[GX]$", re.IGNORECASE)
+#: 剧本里的背景引用可能带 UI 前缀，查找清单时去掉。
+BG_REFERENCE_PREFIX = "UI/BG/Novel/"
 
 
 def story_keys_for_character(
@@ -89,12 +93,16 @@ def _effect_key_matches(key: Any, reference: str) -> bool:
     return bool(target) and (normalized == target or normalized.endswith("/" + target))
 
 
-def _program_references(document: Any) -> tuple[set[str], set[str], set[str], set[str]]:
-    """递归提取程序里的资源键、落盘音频路径、Live2D 模型与演出特效。"""
+def _program_references(
+    document: Any,
+) -> tuple[set[str], set[str], set[str], set[str], set[str], set[str]]:
+    """递归提取程序里的资源键、音频路径、模型、特效、立绘与背景引用。"""
     resource_keys: set[str] = set()
     asset_paths: set[str] = set()
     models: set[str] = set()
     effects: set[str] = set()
+    portraits: set[str] = set()
+    backgrounds: set[str] = set()
 
     def walk(value: Any) -> None:
         if isinstance(value, Mapping):
@@ -110,9 +118,34 @@ def _program_references(document: Any) -> tuple[set[str], set[str], set[str], se
                 models.add(model)
             op = str(value.get("op") or "")
             args = value.get("args")
-            if op in {"dotprefabload", "prefabloadui", "prefabshowall"} and isinstance(args, list):
-                if len(args) > 1 and isinstance(args[1], str) and args[1]:
-                    effects.add(args[1])
+            if isinstance(args, list):
+                if op in {"dotprefabload", "prefabloadui", "prefabshowall"}:
+                    if len(args) > 1 and isinstance(args[1], str) and args[1]:
+                        effects.add(args[1])
+                elif op == "l2dshow" and args and isinstance(args[0], str):
+                    model = args[0].strip()
+                    if model.startswith("l2d_") and len(model) > 4:
+                        models.add(model)
+                elif op in {"bg", "subimage"} and args and isinstance(args[0], str):
+                    reference = args[0].strip()
+                    if reference.startswith(BG_REFERENCE_PREFIX):
+                        reference = reference[len(BG_REFERENCE_PREFIX):].strip("/")
+                    background = PurePosixPath(reference.replace("\\", "/")).stem
+                    if background:
+                        backgrounds.add(background.casefold())
+                elif op == "charaload" and len(args) > 1 and isinstance(args[1], str):
+                    art_id = args[1].strip().upper()
+                    if ART_REFERENCE_RE.fullmatch(art_id):
+                        portraits.add(art_id)
+                elif (
+                    op == "objectload"
+                    and len(args) > 2
+                    and str(args[1]).upper() == "CHARA"
+                    and isinstance(args[2], str)
+                ):
+                    art_id = args[2].strip().upper()
+                    if ART_REFERENCE_RE.fullmatch(art_id):
+                        portraits.add(art_id)
             for child in value.values():
                 walk(child)
         elif isinstance(value, (list, tuple)):
@@ -120,7 +153,7 @@ def _program_references(document: Any) -> tuple[set[str], set[str], set[str], se
                 walk(child)
 
     walk(document)
-    return resource_keys, asset_paths, models, effects
+    return resource_keys, asset_paths, models, effects, portraits, backgrounds
 
 
 def expand_story_keys(
@@ -150,6 +183,8 @@ def expand_story_keys(
     key_to_entry: dict[str, Mapping[str, Any]] = {}
     group_to_entries: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     path_to_entries: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    portrait_entries: dict[str, Mapping[str, Any]] = {}
+    background_entries: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     effect_entries: list[Mapping[str, Any]] = []
 
     entries = manifest_entries if isinstance(manifest_entries, list) else []
@@ -159,8 +194,17 @@ def expand_story_keys(
             continue
         # 相同 key 只保留首条作为依赖展开入口;group/path 映射仍保留所有记录。
         key_to_entry.setdefault(key, entry)
-        if entry.get("kind") == "effect":
+        kind = entry.get("kind")
+        if kind == "effect":
             effect_entries.append(entry)
+        elif kind == "charastand":
+            portrait = re.search(r"CharaStand([0-9]{9}[GX])\.prefab$", key, re.IGNORECASE)
+            if portrait is not None:
+                portrait_entries.setdefault(portrait.group(1).upper(), entry)
+        elif kind == "bg":
+            background = PurePosixPath(key.replace("\\", "/")).stem.casefold()
+            if background:
+                background_entries[background].append(entry)
         group = entry.get("group")
         if isinstance(group, str) and group:
             group_to_entries[group].append(entry)
@@ -227,13 +271,24 @@ def expand_story_keys(
             missing.add(story_key)
             continue
 
-        resource_keys, asset_paths, models, effects = _program_references(document)
+        resource_keys, asset_paths, models, effects, portraits, backgrounds = (
+            _program_references(document)
+        )
         for key in resource_keys | models | asset_paths:
             entry = key_to_entry.get(key)
             if entry is not None:
                 add_entries((entry,))
         for model in models:
             add_entries(group_to_entries.get(model, ()))
+        # 已经解析出的立绘会带 resource_key；立绘缺失时程序里只剩 charaload
+        # 的 art id，也要按 id 回查清单，否则整章下载永远补不齐皮肤立绘。
+        for portrait in portraits:
+            entry = portrait_entries.get(portrait)
+            if entry is not None:
+                add_entries((entry,))
+        # 背景缺失时程序里同样没有 resource 路径；按原始引用名回查清单。
+        for background in backgrounds:
+            add_entries(background_entries.get(background, ()))
         for reference in effects:
             add_entries(
                 entry for entry in effect_entries

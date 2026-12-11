@@ -345,6 +345,75 @@ def test_merge_partial_derived_keeps_previous_playable_story():
     assert catalog["live2d"] == {"m": "live2d/m.json"}
 
 
+def test_merge_partial_derived_uses_shorter_blocked_missing_list():
+    """双方都受阻时，缺件更少的本次结果才替换旧行；更差的结果仍保留旧行。"""
+    from games.dotabyss.module import _merge_partial_derived
+
+    def program(tag):
+        return json.dumps(
+            {"events": [["m", f"{tag}-0"]]}, ensure_ascii=False
+        ).encode("utf-8")
+
+    def story(key, missing):
+        return {
+            "key": key,
+            "title": key,
+            "series": "tavern",
+            "character_id": "1",
+            "part": 1,
+            "parts": 1,
+            "playable": False,
+            "blockers": [f"缺 {len(missing)} 项素材，先下载本章资源"],
+            "missing": missing,
+            "program_path": f"stories/{key}.json",
+        }
+
+    base = {
+        "schema": 1,
+        "game": "dotabyss",
+        "generation": "g0001",
+        "source": {"asset_version": "1", "catalog_hash": "a" * 64},
+        "source_mode": "official_cdn",
+        "characters": [],
+        "roster": [],
+        "ui": None,
+        "live2d": {},
+    }
+    better_key = "hmr_11180100112"
+    worse_key = "hmr_11190100112"
+    previous = {
+        "catalog.json": json.dumps({
+            **base,
+            "stories": [
+                story(better_key, ["立绘:111801001G", "立绘:111901001G"]),
+                story(worse_key, ["立绘:111901001G"]),
+            ],
+        }, ensure_ascii=False).encode("utf-8"),
+        f"stories/{better_key}.json": program("old-better"),
+        f"stories/{worse_key}.json": program("old-worse"),
+    }
+    current = {
+        "catalog.json": json.dumps({
+            **base,
+            "stories": [
+                story(better_key, ["立绘:111901001G"]),
+                story(worse_key, ["立绘:111801001G", "立绘:111901001G"]),
+            ],
+        }, ensure_ascii=False).encode("utf-8"),
+        f"stories/{better_key}.json": program("new-better"),
+        f"stories/{worse_key}.json": program("new-worse"),
+    }
+
+    merged = _merge_partial_derived(previous, current)
+    catalog = json.loads(merged["catalog.json"])
+    rows = {row["key"]: row for row in catalog["stories"]}
+
+    assert rows[better_key]["missing"] == ["立绘:111901001G"]
+    assert json.loads(merged[f"stories/{better_key}.json"])["events"][0][1] == "new-better-0"
+    assert rows[worse_key]["missing"] == ["立绘:111901001G"]
+    assert json.loads(merged[f"stories/{worse_key}.json"])["events"][0][1] == "old-worse-0"
+
+
 def test_merge_partial_derived_keeps_downloaded_voice():
     """局部下载合并时，seed 的 null 语音不能盖掉本代已导出的语音。"""
     from games.dotabyss.module import _merge_partial_derived
@@ -1441,6 +1510,48 @@ def test_build_overlay_artifacts_writes_program_and_story_patch(tmp_path):
     )
     assert again["files"] == {}
     assert [row["key"] for row in again["catalog"]["stories"]] == [STORY_KEY]
+
+
+def test_build_overlay_artifacts_patches_blocked_story_with_fewer_missing(tmp_path):
+    """受阻章节补齐部分素材后也要更新缺件行，并替换基础目录里的旧程序。"""
+    module = _custom_module(tmp_path, _tables())
+    root = tmp_path / "dotabyss"
+    entries = [
+        _write_index_file(
+            root, STORY_KEY, "story", "text",
+            f"scripts/{STORY_KEY}.txt",
+            b"bg,missing_bg\n",
+        ),
+    ]
+    index = GenerationIndex(
+        schema=1, game="dotabyss", generation="g0030",
+        source=SourceRef("123", "a" * 64), entries=entries,
+    )
+    _write_base_catalog(
+        root,
+        stories=[{
+            "key": STORY_KEY, "title": "Daily story", "series": "",
+            "character_id": "", "part": 1, "parts": 1,
+            "playable": False,
+            "blockers": ["缺 3 项素材，先下载本章资源"],
+            "missing": ["立绘:A", "立绘:B", "背景:missing_bg"],
+            "warnings": [], "ignored_count": 0,
+            "program_path": f"stories/{STORY_KEY}.json",
+        }],
+        roster=[],
+    )
+    old_program = root / "derived" / "stories" / f"{STORY_KEY}.json"
+    old_program.parent.mkdir(parents=True, exist_ok=True)
+    old_program.write_bytes(b'{"events":[],"missing":[]}')
+
+    result = module.build_overlay_artifacts(index, root, chapters=[STORY_KEY])
+
+    stories = {row["key"]: row for row in result["catalog"]["stories"]}
+    assert stories[STORY_KEY]["playable"] is False
+    assert stories[STORY_KEY]["missing"] == ["背景:missing_bg"]
+    artifact = result["files"][f"derived/stories/{STORY_KEY}.json"]
+    assert artifact["replace"] is True
+    assert json.loads(artifact["data"])["missing"] == ["背景:missing_bg"]
 
 
 def test_build_overlay_artifacts_replaces_changed_portrait_scene(tmp_path):

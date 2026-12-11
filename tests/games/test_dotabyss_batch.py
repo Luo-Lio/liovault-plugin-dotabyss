@@ -111,6 +111,65 @@ def test_expand_story_keys_maps_program_references_and_dependencies(tmp_path):
     assert missing == []
 
 
+def test_expand_story_keys_selects_missing_portraits_and_backgrounds(tmp_path):
+    """立绘/背景尚未解析时，仍按脚本引用把清单条目带进整章下载。"""
+    story_key = "hmr_11180100112"
+    stories_dir = tmp_path / "stories"
+    stories_dir.mkdir()
+    (stories_dir / f"{story_key}.json").write_text(json.dumps({
+        "commands": [
+            {"op": "charaload", "args": ["s1:chara_1", "111801001G", "フレア"]},
+            {"op": "charaload", "args": ["s1:chara_2", "111901001G", "アクア"]},
+            {"op": "bg", "args": ["abg13000a"]},
+            {"op": "l2dshow", "args": ["l2d_11180100112"]},
+        ],
+        "actors": {
+            "s1:chara_1": {"id": "111801001G", "name": "フレア"},
+            "s1:chara_2": {"id": "111901001G", "name": "アクア"},
+        },
+    }), encoding="utf-8")
+
+    flare_key = (
+        "Assets/Project/LazyAssets/R18-Only/CharaStand/Novel/Prefabs/G/"
+        "CharaStand111801001G.prefab"
+    )
+    aqua_key = (
+        "Assets/Project/LazyAssets/R18-Only/CharaStand/Novel/Prefabs/G/"
+        "CharaStand111901001G.prefab"
+    )
+    base_key = (
+        "Assets/Project/LazyAssets/R18-Only/CharaStand/Novel/Prefabs/G/"
+        "CharaStand111801000G.prefab"
+    )
+    background_key = (
+        "Assets/Project/LazyAssets/General/UI/BG/Novel/abg13000a.png"
+    )
+    model_key = (
+        "Assets/Project/LazyAssets/R18-Only/Novel/MainChara/"
+        "hmr_11180100112/l2d_11180100112/l2d_11180100112.prefab"
+    )
+    entries = [
+        {"key": story_key, "kind": "story", "group": story_key},
+        {"key": flare_key, "kind": "charastand", "group": "CharaStand111801001G"},
+        {"key": aqua_key, "kind": "charastand", "group": "CharaStand111901001G"},
+        {"key": base_key, "kind": "charastand", "group": "CharaStand111801000G"},
+        {"key": background_key, "kind": "bg", "group": "abg13000a"},
+        {"key": model_key, "kind": "live2d", "group": "l2d_11180100112"},
+    ]
+
+    selected, missing = expand_story_keys(tmp_path, entries, [story_key])
+
+    assert selected == sorted({
+        story_key,
+        flare_key,
+        aqua_key,
+        background_key,
+        model_key,
+    })
+    assert base_key not in selected
+    assert missing == []
+
+
 def test_expand_story_keys_adds_other_tavern_segment_scripts(tmp_path):
     story_key = "hmr_10110100022"
     stories_dir = tmp_path / "stories"
