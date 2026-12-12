@@ -3320,3 +3320,21 @@ def test_official_catalog_roster_keeps_unknown_skin_id_null(tmp_path):
     }]
     supplemented = _official_catalog_roster(entries, tmp_path, previous)
     assert supplemented[0]["skins"][0]["skin_id"] is None
+
+
+def test_dedupe_roster_drops_masterdata_row_covered_by_official_family():
+    """同一人物七位主数据行与九位官方家族行并存时只留官方行,无官方基行时保留主数据行。"""
+    from games.dotabyss.module import _dedupe_roster_by_official_family
+
+    roster = [
+        {
+            "id": "1300065",
+            "art_id": "111801000",
+            "skins": [{"art_id": "111801000"}, {"art_id": "111801001"}],
+        },
+        {"id": "111801000", "art_id": "111801000", "skins": [{"art_id": "111801000"}]},
+        {"id": "111801001", "art_id": "111801001", "skins": [{"art_id": "111801001"}]},
+        {"id": "1100001", "art_id": "100401000", "skins": [{"art_id": "100401000"}]},
+    ]
+    result = _dedupe_roster_by_official_family(roster)
+    assert [row["id"] for row in result] == ["111801000", "111801001", "1100001"]

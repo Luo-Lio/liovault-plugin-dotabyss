@@ -94,10 +94,22 @@ function mergeRosterFamily(members, base) {
       const artId = typeof skin?.art_id === 'string' ? skin.art_id : ''
       if (artId && skinsByArtId.has(artId)) {
         const existing = skinsByArtId.get(artId)
+        const mergedVariants = { ...(appended.variants || {}) }
+        for (const [variantName, existingVariant] of Object.entries(existing.variants || {})) {
+          const appendedVariant = mergedVariants[variantName]
+          mergedVariants[variantName] = appendedVariant
+            ? {
+                ...appendedVariant,
+                ...Object.fromEntries(
+                  Object.entries(existingVariant).filter(([, value]) => value !== null && value !== undefined),
+                ),
+              }
+            : existingVariant
+        }
         const merged = {
           ...appended,
           ...existing,
-          variants: { ...(appended.variants || {}), ...(existing.variants || {}) },
+          variants: mergedVariants,
         }
         skins[skins.indexOf(existing)] = merged
         skinsByArtId.set(artId, merged)
@@ -156,13 +168,31 @@ export function buildArchive(catalog) {
 
   const roster = Array.isArray(catalog.roster) ? catalog.roster : []
   const rosterById = new Map(roster.map((item) => [item.id, item]))
+  // 同一人物可能有两套 id:主数据 character_id(七位)与官方 art id(九位)。
+  // 主数据行的 skins 已带九位 art_id,官方基行存在时按其家族归并,避免同名重复卡。
+  const personKeyOfRow = (row) => {
+    const id = row?.id
+    if (typeof id !== 'string' || !id) return id
+    if (/^[0-9]{9}$/u.test(id)) return rosterOwnerId(id, rosterById)
+    const skins = Array.isArray(row.skins) ? row.skins : []
+    const artIds = skins
+      .map((skin) => skin?.art_id)
+      .filter((artId) => typeof artId === 'string' && /^[0-9]{9}$/u.test(artId))
+    const baseArt = artIds.find((artId) => artId.endsWith('000'))
+      || (artIds[0] ? artIds[0].slice(0, -3) + '000' : null)
+    return baseArt && rosterById.has(baseArt) ? baseArt : id
+  }
+  const personByRowId = new Map(roster.map((item) => [item.id, personKeyOfRow(item)]))
   const rosterFamilies = new Map()
   for (const item of roster) {
-    const ownerId = rosterOwnerId(item.id, rosterById)
+    const ownerId = personKeyOfRow(item)
     if (!rosterFamilies.has(ownerId)) rosterFamilies.set(ownerId, [])
     rosterFamilies.get(ownerId).push(item)
   }
-  const ownerForId = (id) => typeof id === 'string' ? rosterOwnerId(id, rosterById) : id
+  const ownerForId = (id) => {
+    if (typeof id !== 'string') return id
+    return personByRowId.has(id) ? personByRowId.get(id) : rosterOwnerId(id, rosterById)
+  }
 
   const characterStories = new Map()
   for (const series of CHARACTER_SERIES) {

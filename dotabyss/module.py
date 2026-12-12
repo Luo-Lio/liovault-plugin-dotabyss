@@ -1128,7 +1128,9 @@ class DotabyssModule:
                             official_roster,
                             _catalog_live2d_groups(self.catalog),
                         )
-                        roster = _apply_story_roster_names(official_roster, payloads)
+                        roster = _dedupe_roster_by_official_family(
+                            _apply_story_roster_names(official_roster, payloads)
+                        )
                         catalog_doc["roster"] = roster
                         # 只有官方目录确实补进或更新了角色时才改来源标记；否则 roster
                         # 仍是上一代内容，provenance 应保持 previous_generation。
@@ -1186,7 +1188,7 @@ class DotabyssModule:
         )
         if metadata_source == "master_data" and supplemented != roster:
             metadata_source = "official_catalog"
-        roster = supplemented
+        roster = _dedupe_roster_by_official_family(supplemented)
 
         master_stories = self._catalog_stories(master.stories())
         story_keys = {metadata.key for metadata in master_stories}
@@ -4266,6 +4268,46 @@ def _attach_live2d_groups(
             if isinstance(item, Mapping) and isinstance(item.get("id"), str):
                 models.add(item["id"])
         row["live2dGroups"] = sorted(models)
+
+
+def _dedupe_roster_by_official_family(roster: list[Any]) -> list[Any]:
+    """丢弃已被官方九位 art id 行覆盖的主数据行。
+
+    同一人物可能在主数据 character_id（如 1300065）与官方 art id 家族
+    （111801000/111801001）下各生成一行：主数据行 skits 已带九位 art_id，
+    官方基行存在时主数据行即为重复，观看层之外不应再产出第二张角色卡。
+    没有对应官方基行的主数据行保持原样。
+    """
+    official_ids = {
+        str(row.get("id"))
+        for row in roster
+        if isinstance(row, dict) and re.fullmatch(r"[0-9]{9}", str(row.get("id") or ""))
+    }
+    if not official_ids:
+        return roster
+    kept: list[Any] = []
+    for row in roster:
+        if not isinstance(row, dict):
+            kept.append(row)
+            continue
+        if re.fullmatch(r"[0-9]{9}", str(row.get("id") or "")):
+            kept.append(row)
+            continue
+        art_ids: list[str] = []
+        skins = row.get("skins")
+        if isinstance(skins, list):
+            for skin in skins:
+                if isinstance(skin, dict):
+                    art_id = _art_digits(str(skin.get("art_id") or ""))
+                    if art_id:
+                        art_ids.append(art_id)
+        base_art = next((art for art in art_ids if art.endswith("000")), None)
+        if base_art is None and art_ids and len(art_ids[0]) == 9:
+            base_art = art_ids[0][:-3] + "000"
+        if base_art is not None and base_art in official_ids:
+            continue
+        kept.append(row)
+    return kept
 
 
 def _official_catalog_roster(

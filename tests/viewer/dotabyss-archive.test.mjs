@@ -164,6 +164,69 @@ test('角色:九位 art id 基础号归并皮肤、资源与剧情,无基角色�
   assert.equal(archive.characters[2].id, '116501001')
 })
 
+test('角色:主数据七位 id 行被官方九位家族吸收,不再重复成卡', () => {
+  const skin = (artId, label, variants) => ({
+    skin_id: null,
+    art_id: artId,
+    label,
+    order: 1,
+    variants,
+  })
+  const archive = buildArchive({
+    characters: [
+      { id: '1300065', name: 'フレア', portrait_key: 'icons/1300065' },
+      { id: '111801000', name: 'フレア', portrait_key: '' },
+      { id: '111801001', name: 'フレア', portrait_key: 'icons/111801001' },
+    ],
+    roster: [
+      {
+        id: '1300065', name: 'フレア', art_id: '111801000',
+        skins: [
+          skin('111801000', 'フレア基本コスチューム', {
+            G: { art_id: '111801000G', key: 'stand/111801000G', image: 'img/base-g.png', scene: null, icon: null },
+          }),
+          skin('111801001', '超絶カワな天使アイドル', {
+            G: { art_id: '111801001G', key: 'stand/111801001G', image: 'img/skin-g.png', scene: null, icon: null },
+          }),
+        ],
+        live2d: [], live2dGroups: [], voiceGroups: ['outv_111801001'],
+        voice: { path: 'voices/1300065.json', count: 36 },
+      },
+      {
+        id: '111801000', name: '角色 111801000', art_id: '111801000',
+        skins: [skin('111801000', '角色 111801000', {
+          G: { art_id: '111801000G', key: 'stand/111801000G', image: null, scene: null, icon: null },
+          X: { art_id: '111801000X', key: 'stand/111801000X', image: null, scene: null, icon: null },
+        })],
+        live2d: [], live2dGroups: [], voiceGroups: ['outv_111801000'],
+        voice: { path: 'voices/111801000.json', count: 36 },
+      },
+      {
+        id: '111801001', name: 'フレア', art_id: '111801001',
+        skins: [skin('111801001', '角色 111801001', {
+          G: { art_id: '111801001G', key: 'stand/111801001G', image: null, scene: null, icon: null },
+        })],
+        live2d: [], live2dGroups: [], voiceGroups: [], voice: null,
+      },
+    ],
+    stories: [
+      story('hmn_11180100001', 'chara', '基础剧情', '111801000', true),
+      story('hmr_11180100112', 'tavern', '皮肤剧情', '111801001', true),
+    ],
+  })
+
+  assert.equal(archive.stats.characters, 1)
+  assert.deepEqual(archive.characters.map((character) => character.id), ['111801000'])
+  const flare = archive.characters[0]
+  assert.equal(flare.name, 'フレア')
+  assert.deepEqual(flare.stories.map((item) => item.key), ['hmn_11180100001', 'hmr_11180100112'])
+  assert.deepEqual(flare.roster.skins.map((item) => item.art_id), ['111801000', '111801001'])
+  assert.equal(flare.roster.skins[0].variants.G.image, 'img/base-g.png')
+  assert.equal(flare.roster.skins[1].variants.G.image, 'img/skin-g.png')
+  assert.deepEqual(flare.roster.voiceGroups, ['outv_111801000', 'outv_111801001'])
+  assert.equal(flare.roster.voice.path, 'voices/111801000.json')
+})
+
 test('角色:没有 roster 的旧目录沿用 characters 顺序', () => {
   const archive = buildArchive(catalog())
   assert.deepEqual(archive.characters.map((item) => item.id), ['1001', '1002'])
