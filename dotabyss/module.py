@@ -1656,8 +1656,9 @@ class DotabyssModule:
         复杂度:
             时间 O(该包解析 + 立绘层数)，空间 O(整身图像素 + 分层图像素)。
         """
-        from collector.unity import ExportResult, export_entries
+        from collector.unity import ExportResult, ensure_unity_export_importable, export_entries
 
+        ensure_unity_export_importable()
         from .audio import export_audio
         from .export import export_images
         from .nativeui import WindowError, export_window
