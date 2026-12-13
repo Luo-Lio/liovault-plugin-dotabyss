@@ -138,6 +138,30 @@ export function taskTitle(task, context = {}) {
   if (scope.action === 'install') return '下载并安装'
   if (scope.action === 'import') return '导入资源包'
   if (scope.action === 'refresh_index') return '更新下载清单'
+  if (scope.action === 'delete') {
+    const characterIds = strings(scope.delete_characters)
+    if (characterIds.length === 1) {
+      const id = characterIds[0]
+      const character = (Array.isArray(context?.archive?.characters) ? context.archive.characters : [])
+        .find((item) => String(item?.id) === id)
+      return '删除资源 · ' + (character?.name || '角色 ' + id)
+    }
+    const storyKeys = strings(scope.delete_stories)
+    if (storyKeys.length === 1) {
+      const key = storyKeys[0]
+      const stories = ['main', 'side'].flatMap((arc) => (
+        Array.isArray(context?.archive?.[arc])
+          ? context.archive[arc].flatMap((chapter) => Array.isArray(chapter?.stories) ? chapter.stories : [])
+          : []
+      ))
+      for (const character of Array.isArray(context?.archive?.characters) ? context.archive.characters : []) {
+        if (Array.isArray(character?.stories)) stories.push(...character.stories)
+      }
+      const story = stories.find((item) => item?.key === key)
+      return '删除资源 · ' + (story?.title || key)
+    }
+    return '删除资源'
+  }
 
   const kinds = strings(scope.kinds)
   const type = Array.isArray(scope.story_keys) && scope.story_keys.some((key) => typeof key === 'string' && key)

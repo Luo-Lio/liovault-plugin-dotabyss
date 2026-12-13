@@ -384,6 +384,47 @@ class DotabyssModule:
         return expanded, missing, unavailable
 
     @staticmethod
+    def validate_delete_selection(
+        character_ids: list[str], story_keys: list[str]
+    ) -> None:
+        """验证选择形状；实体是否存在留给活动目录查询。"""
+        _validate_delete_selection(character_ids, story_keys)
+
+    @staticmethod
+    def plan_delete(
+        character_ids: list[str],
+        story_keys: list[str],
+        index: Any,
+        catalog: Mapping[str, Any] | None,
+        overlay: Mapping[str, Any] | None,
+        *,
+        generation_root: Path | None = None,
+    ) -> dict[str, list[str]]:
+        """按传入目录、索引与代际程序计算删除集合。"""
+        return _plan_delete(
+            character_ids,
+            story_keys,
+            index,
+            catalog,
+            overlay,
+            generation_root=generation_root,
+        )
+
+    @staticmethod
+    def filter_delete_artifacts(
+        payloads: Mapping[str, bytes], plan: Mapping[str, list[str]]
+    ) -> dict[str, bytes]:
+        """从重建后的派生文件中移除已删除实体及其不可达文档。"""
+        return _filter_delete_artifacts(payloads, plan)
+
+    @staticmethod
+    def filter_delete_overlay(
+        document: Mapping[str, Any], plan: Mapping[str, list[str]]
+    ) -> dict[str, Any] | None:
+        """过滤按需目录补丁；无剩余条目与目录数据时移除 overlay。"""
+        return _filter_delete_overlay(document, plan)
+
+    @staticmethod
     def _story_program_has_text(derived_root: Path, story_key: str) -> bool:
         """本机剧情程序是否已经有可播放内容。"""
         if not story_key or "/" in story_key or "\\" in story_key:
@@ -1142,6 +1183,10 @@ class DotabyssModule:
                         roster = _dedupe_roster_by_official_family(
                             _apply_story_roster_names(official_roster, payloads)
                         )
+                        _attach_reused_official_voice_documents(
+                            roster, index_entries, root, identity, payloads
+                        )
+                        _apply_voice_document_names(payloads, roster)
                         catalog_doc["roster"] = roster
                         # 只有官方目录确实补进或更新了角色时才改来源标记；否则 roster
                         # 仍是上一代内容，provenance 应保持 previous_generation。
@@ -1386,6 +1431,10 @@ class DotabyssModule:
         }
         if previous is not None:
             payloads = _merge_partial_derived(previous, payloads)
+            # 官方目录行在本代没有 outv 条目时 voice 仍是空的，但上一代的
+            # 语音文档与音频文件还在活树里。合并后按已有文档回填，仍不存在
+            # 的由下面的 _prune_unbacked_voice 收敛。
+            payloads = _backfill_roster_voice_from_payloads(payloads, root)
             # 上一代可能来自旧版 seed：目录写着语音条数，音频却没随包发布。
             # 合并后按本代实际落盘文件复核，避免把未下载继续显示成已下载。
             payloads = _prune_unbacked_voice(payloads, root)
@@ -3043,6 +3092,773 @@ def _story_units(keys: Sequence[str]) -> list[tuple[str, tuple[str, ...]]]:
     return sorted(units)
 
 
+def _delete_story_group(key: str) -> str | None:
+    """返回酒馆单集的三段分组键；其它剧情不做归组。"""
+    matched = STORY_SEGMENT_RE.fullmatch(key)
+    return matched.group(1) if matched is not None else None
+
+
+def _same_delete_story(left: str, right: str) -> bool:
+    """判断两个脚本键是否属于同一个可删除剧情单元。"""
+    if left == right:
+        return True
+    left_group = _delete_story_group(left)
+    return left_group is not None and left_group == _delete_story_group(right)
+
+
+def _validate_delete_selection(character_ids: Any, story_keys: Any) -> None:
+    """验证删除输入的列表形状、元素类型与剧情键格式。"""
+    if not isinstance(character_ids, list) or not isinstance(story_keys, list):
+        raise ValueError("角色与剧情删除选择必须是字符串列表")
+    if not character_ids and not story_keys:
+        raise ValueError("至少需要选择一个角色或剧情键")
+    for identifier in character_ids:
+        if not isinstance(identifier, str) or not identifier:
+            raise ValueError(f"角色 ID 必须是非空字符串: {identifier!r}")
+    for key in story_keys:
+        if not isinstance(key, str) or STORY_KEY_RE.fullmatch(key) is None:
+            raise ValueError(f"剧情键格式无效: {key!r}")
+
+
+def _merge_delete_rows(base: Any, patch: Any, key_field: str) -> list[dict[str, Any]]:
+    """按目录主键合并 overlay 补丁，补丁行覆盖基础目录行。"""
+    merged: dict[str, dict[str, Any]] = {}
+    for rows in (base, patch):
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            key = row.get(key_field)
+            if key is not None and str(key):
+                merged[str(key)] = dict(row)
+    return list(merged.values())
+
+
+def _nested_string_values(value: Any) -> list[str]:
+    """遍历 JSON 结构中的字符串值，不遍历对象键。"""
+    found: list[str] = []
+    stack = [value]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, Mapping):
+            stack.extend(current.values())
+        elif isinstance(current, (list, tuple)):
+            stack.extend(current)
+        elif isinstance(current, str):
+            found.append(current)
+    return found
+
+
+def _filter_delete_catalog(
+    catalog: dict[str, Any], plan: Mapping[str, list[str]]
+) -> None:
+    """按删除计划过滤角色、剧情和动态模型目录引用。"""
+    characters = set(plan.get("character_ids", []))
+    arts = set(plan.get("art_ids", []))
+    stories = set(plan.get("story_keys", []))
+    keys = set(plan.get("keys", []))
+    catalog_rows = [
+        row for row in catalog.get("roster", []) if isinstance(row, Mapping)
+    ] if isinstance(catalog.get("roster"), list) else []
+    family_bases = {
+        str(row.get("id"))
+        for row in catalog_rows
+        if isinstance(row.get("id"), str)
+        and re.fullmatch(r"[0-9]{9}", row["id"])
+        and row["id"].endswith("000")
+    }
+    for field in ("stories", "characters", "roster"):
+        rows = catalog.get(field)
+        if not isinstance(rows, list):
+            continue
+        kept = []
+        for row in rows:
+            if not isinstance(row, Mapping):
+                kept.append(row)
+                continue
+            identifier = row.get("key") if field == "stories" else row.get("id")
+            if field == "stories":
+                owner = str(row.get("character_id") or "")
+                owner_art = _art_digits(owner)
+                script_art = _story_owner_art(str(identifier or ""))
+                if (
+                    isinstance(identifier, str)
+                    and any(_same_delete_story(identifier, selected) for selected in stories)
+                ) or owner in characters or any(
+                    _same_art_family(owner_art, art, family_bases)
+                    or _same_art_family(script_art, art, family_bases)
+                    for art in arts
+                ):
+                    continue
+            else:
+                if identifier is not None and str(identifier) in characters:
+                    continue
+                if (
+                    field == "characters"
+                    and isinstance(row.get("portrait_key"), str)
+                    and row["portrait_key"] in keys
+                ):
+                    continue
+                row_arts = _delete_row_art_ids(row)
+                row_art = _art_digits(str(identifier or ""))
+                if any(
+                    _same_art_family(row_value, art, family_bases)
+                    for row_value in (row_arts or {row_art})
+                    for art in arts
+                ):
+                    continue
+            kept.append(row)
+        catalog[field] = kept
+
+    live2d = catalog.get("live2d")
+    if isinstance(live2d, Mapping) and arts:
+        models_by_art = _models_by_art(
+            {str(key): str(value) for key, value in live2d.items()}
+        )
+        removed_models = {
+            row["id"] for art in arts for row in models_by_art.get(art, [])
+        }
+        catalog["live2d"] = {
+            model_id: path
+            for model_id, path in live2d.items()
+            if str(model_id) not in removed_models
+        }
+
+
+def _delete_catalog_has_content(catalog: Mapping[str, Any]) -> bool:
+    """判断过滤后的 overlay 是否仍包含可见目录补丁。"""
+    return any(
+        isinstance(catalog.get(field), list) and bool(catalog[field])
+        for field in ("stories", "characters", "roster")
+    ) or bool(catalog.get("ui")) or bool(
+        isinstance(catalog.get("live2d"), Mapping) and catalog["live2d"]
+    )
+
+
+_DELETE_ART_TOKEN_RE = re.compile(r"(?<![0-9])([0-9]{9})(?:[GX])?(?![0-9])", re.IGNORECASE)
+_DELETE_EXPLICIT_ART_RE = re.compile(
+    r"(?:unit|characutin|charastand|charaemo)[^0-9]{0,3}([0-9]{9})(?:[gx])?(?![0-9])"
+    r"|(?<![0-9])([0-9]{9}[gx])(?![0-9])",
+    re.IGNORECASE,
+)
+
+
+def _explicit_art_ids(value: str) -> set[str]:
+    return {
+        next(group for group in match.groups() if group)[:9]
+        for match in _DELETE_EXPLICIT_ART_RE.finditer(value)
+    }
+
+
+def _same_art_family(
+    left: str, right: str, family_bases: set[str] | frozenset[str] = frozenset()
+) -> bool:
+    """匹配相同 art id，或存在 ``...000`` 基角色的官方家族成员。"""
+    return bool(
+        re.fullmatch(r"[0-9]{9}", left)
+        and re.fullmatch(r"[0-9]{9}", right)
+        and (
+            left == right
+            or (left[:6] == right[:6] and left[:6] + "000" in family_bases)
+        )
+    )
+
+
+def _delete_row_art_ids(row: Mapping[str, Any]) -> set[str]:
+    """收集角色行明确携带的九位 art id 与衣装变体。"""
+    arts = _roster_art_prefixes(row)
+    identifier = row.get("id")
+    if isinstance(identifier, str) and re.fullmatch(r"[0-9]{9}", identifier):
+        arts.add(identifier)
+    for field in ("portrait_key", "voiceGroups", "live2dGroups"):
+        for value in _nested_string_values(row.get(field)):
+            arts.update(match.group(1) for match in _DELETE_ART_TOKEN_RE.finditer(value))
+    return arts
+
+
+def _index_entry_dict(entry: Any) -> dict[str, Any]:
+    """把索引对象转成剧情依赖展开器接受的轻量映射。"""
+    result = {
+        field: _value(entry, field)
+        for field in ("key", "kind", "group", "tags", "depends_on")
+        if _value(entry, field, None) is not None
+    }
+    files = _entry_files(entry)
+    if files:
+        result["files"] = [
+            {
+                field: _value(file_record, field)
+                for field in ("path", "role", "bytes", "sha256")
+                if _value(file_record, field, None) is not None
+            }
+            for file_record in files
+        ]
+    return result
+
+
+def _story_owner_art(key: str) -> str:
+    matched = _SCRIPT_OWNER_RE.fullmatch(key)
+    return matched.group(1) if matched is not None else ""
+
+
+def _story_program_keys(generation_root: Path | None) -> set[str]:
+    """列出活树中存在的剧情程序单元。"""
+    if generation_root is None:
+        return set()
+    story_dir = Path(generation_root) / "derived" / "stories"
+    if not story_dir.is_dir():
+        return set()
+    return {
+        path.stem for path in story_dir.glob("*.json")
+        if path.is_file() and STORY_KEY_RE.fullmatch(path.stem)
+    }
+
+
+def _expand_delete_story_references(
+    story_keys: set[str], entries: list[dict[str, Any]], generation_root: Path | None,
+    *, voice_story_keys: set[str] | None = None,
+) -> set[str]:
+    """复用批量展开规则，取脚本引用、酒馆兄弟段、语音及依赖条目。"""
+    if not story_keys:
+        return set()
+    from .batch import expand_story_keys
+
+    derived_root = (
+        Path(generation_root) / "derived"
+        if generation_root is not None
+        else Path(os.devnull)
+    )
+    expanded, _missing = expand_story_keys(derived_root, entries, sorted(story_keys))
+    result = set(expanded)
+    voice_groups = set(voice_story_keys) if voice_story_keys is not None else set(story_keys)
+    bgv_groups = {key + "_bgv" for key in voice_groups}
+    for entry in entries:
+        kind = entry.get("kind")
+        group = entry.get("group")
+        key = entry.get("key")
+        if not isinstance(key, str) or not key:
+            continue
+        if (kind == "voice" and group in voice_groups) or (
+            kind == "bgv" and group in bgv_groups
+        ):
+            result.add(key)
+    return result
+
+
+def _entry_art_ids(entry: Mapping[str, Any]) -> set[str]:
+    """从具有明确定义的角色资源 key 提取 art id。"""
+    key = str(entry.get("key") or "").replace("\\", "/")
+    kind = str(entry.get("kind") or "")
+    if kind == "charastand":
+        matched = re.fullmatch(
+            r"CharaStand([0-9]{9})[GX]\.prefab",
+            PurePosixPath(key).name,
+            re.IGNORECASE,
+        )
+        return {matched.group(1)} if matched is not None and "/Sub/" not in key else set()
+    if kind == "spine":
+        matched = SPINE_PREFAB_RE.fullmatch(key)
+        return {_art_digits(matched.group(1))} if matched is not None else set()
+    if kind == "live2d":
+        model = PurePosixPath(key).name.rsplit(".", 1)[0]
+        matched = re.fullmatch(r"l2d_([0-9]{9})[0-9]+", model, re.IGNORECASE)
+        return {matched.group(1)} if matched is not None else set()
+    if kind == "voice":
+        matched = CHARACTER_VOICE_FILE_RE.search(PurePosixPath(key).name)
+        return {matched.group(1)} if matched is not None else set()
+    if kind == "icon":
+        return _explicit_art_ids(key)
+    if kind in {"emo", "cutin"}:
+        return _explicit_art_ids(key)
+    return set()
+
+
+def _entry_portrait_ids(entry: Mapping[str, Any]) -> set[str]:
+    """提取 CharaStand 的精确 G/X 立绘键，供剧情引用保护使用。"""
+    if entry.get("kind") != "charastand":
+        return set()
+    key = str(entry.get("key") or "").replace("\\", "/")
+    matched = re.search(r"CharaStand([0-9]{9}[GX])\.prefab$", key, re.IGNORECASE)
+    return {matched.group(1).upper()} if matched is not None and "/Sub/" not in key else set()
+
+
+def _role_resource_keys(
+    entries: list[dict[str, Any]], art_ids: set[str],
+    rows: list[Mapping[str, Any]], generation_root: Path | None,
+) -> set[str]:
+    """选出角色级资源；emo/cutin 只按 key 中完整 art id 归属。"""
+    if not art_ids:
+        return set()
+    root = Path(generation_root) if generation_root is not None else Path()
+    stands = _stand_entries(entries, root)
+    icons = _icon_keys(entries)
+    voices = _voice_entries(entries, root)
+    model_keys: dict[str, str] = {}
+    for entry in entries:
+        if entry.get("kind") != "live2d":
+            continue
+        model = PurePosixPath(str(entry.get("key") or "")).name.rsplit(".", 1)[0]
+        if model:
+            model_keys[model] = str(entry.get("key") or "")
+    models_by_art = _models_by_art({model: key for model, key in model_keys.items()})
+
+    selected: set[str] = set()
+    row_arts: set[str] = set()
+    for row in rows:
+        row_arts.update(_delete_row_art_ids(row))
+    all_art_keys = {
+        art + variant for art in (row_arts or art_ids) for variant in ("G", "X")
+    }
+    for (art, _variant), entry in stands.items():
+        if art in art_ids:
+            selected.add(str(_value(entry, "key", "")))
+    for entry in entries:
+        if entry.get("kind") == "charastand" and _entry_art_ids(entry).intersection(art_ids):
+            selected.add(str(entry.get("key") or ""))
+    for art_key in all_art_keys:
+        icon = _icon_for(icons, art_key)
+        if icon is not None and _art_digits(art_key) in art_ids:
+            selected.add(icon)
+    for entry in entries:
+        if entry.get("kind") != "icon":
+            continue
+        icon_arts = _DELETE_ART_TOKEN_RE.findall(str(entry.get("key") or ""))
+        if any(art in art_ids for art in icon_arts):
+            selected.add(str(entry.get("key") or ""))
+    catalog_art_assets = _catalog_art_assets(entries)
+    for (art, _variant), roles in catalog_art_assets.items():
+        if art in art_ids:
+            selected.update(roles.get("icon", []))
+    for art in art_ids:
+        for item in models_by_art.get(art, []):
+            model_key = model_keys.get(item["id"])
+            if model_key:
+                selected.add(model_key)
+        voice = voices.get(art)
+        if voice is not None:
+            selected.add(str(_value(voice, "key", "")))
+    for entry in entries:
+        key = str(entry.get("key") or "")
+        if _entry_art_ids(entry).intersection(art_ids):
+            selected.add(key)
+    return {key for key in selected if key}
+
+
+def _story_resource_references(
+    generation_root: Path | None,
+    story_keys: set[str],
+    entries: list[dict[str, Any]],
+) -> set[str]:
+    """只保留成功解析的故事程序引用；损坏/缺失程序不扩大删除范围。"""
+    if generation_root is None or not story_keys:
+        return set()
+    from .batch import _effect_key_matches, _program_references
+
+    result: set[str] = set()
+    for key in story_keys:
+        path = Path(generation_root) / "derived" / "stories" / f"{key}.json"
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(document, Mapping):
+            continue
+        resource_keys, asset_paths, models, effects, portraits, backgrounds = (
+            _program_references(document)
+        )
+        refs = resource_keys | asset_paths | models
+        refs.update(backgrounds)
+        for entry in entries:
+            key_value = str(entry.get("key") or "")
+            kind = str(entry.get("kind") or "")
+            group = str(entry.get("group") or "")
+            if key_value in refs or group in refs:
+                result.add(key_value)
+            elif kind == "bg":
+                stem = PurePosixPath(key_value.replace("\\", "/")).stem.casefold()
+                if stem in backgrounds:
+                    result.add(key_value)
+            elif kind == "charastand" and _entry_portrait_ids(entry).intersection(portraits):
+                result.add(key_value)
+            elif kind == "effect" and any(
+                _effect_key_matches(key_value, reference) for reference in effects
+            ):
+                result.add(key_value)
+    return result
+
+
+def _plan_delete(
+    character_ids: list[str], story_keys: list[str], index: Any,
+    catalog: Mapping[str, Any] | None, overlay: Mapping[str, Any] | None,
+    *, generation_root: Path | None,
+) -> dict[str, list[str]]:
+    """从显式输入推导角色、剧情及仍存活资源的删除集合。"""
+    _validate_delete_selection(character_ids, story_keys)
+    base = catalog if isinstance(catalog, Mapping) else {}
+    overlay_catalog = overlay.get("catalog") if isinstance(overlay, Mapping) else None
+    overlay_catalog = overlay_catalog if isinstance(overlay_catalog, Mapping) else {}
+    roster = _merge_delete_rows(base.get("roster"), overlay_catalog.get("roster"), "id")
+    characters = _merge_delete_rows(
+        base.get("characters"), overlay_catalog.get("characters"), "id"
+    )
+    stories = _merge_delete_rows(base.get("stories"), overlay_catalog.get("stories"), "key")
+    rows = [*roster, *characters]
+    family_bases = {
+        str(row.get("id"))
+        for row in roster
+        if isinstance(row.get("id"), str)
+        and re.fullmatch(r"[0-9]{9}", row["id"])
+        and row["id"].endswith("000")
+    }
+
+    indexed = [
+        _index_entry_dict(entry)
+        for entry in (_value(index, "entries", []) or [])
+        if _value(entry, "key", "")
+    ]
+    entries_by_key = {str(row["key"]): row for row in indexed if row.get("key")}
+    overlay_entries = overlay.get("entries", []) if isinstance(overlay, Mapping) else []
+    for entry in overlay_entries if isinstance(overlay_entries, list) else []:
+        if not isinstance(entry, Mapping):
+            continue
+        key = entry.get("key")
+        if isinstance(key, str) and key and key not in entries_by_key:
+            entries_by_key[key] = dict(entry)
+    entries = list(entries_by_key.values())
+    known_keys = set(entries_by_key)
+
+    selected_characters: set[str] = set()
+    selected_arts: set[str] = set()
+    selected_rows: list[Mapping[str, Any]] = []
+    resolved_requests: set[str] = set()
+    for requested in character_ids:
+        requested_art = requested if re.fullmatch(r"[0-9]{9}", requested) else ""
+        matches = []
+        for row in rows:
+            identifier = str(row.get("id")) if row.get("id") is not None else ""
+            arts = _delete_row_art_ids(row)
+            if identifier == requested or (
+                requested_art and any(
+                    _same_art_family(requested_art, art, family_bases) for art in arts
+                )
+            ):
+                matches.append(row)
+        story_owners = {
+            str(row.get("character_id")) for row in stories
+            if row.get("character_id") is not None and (
+                str(row.get("character_id")) == requested
+                or (
+                    requested_art and (
+                        _same_art_family(
+                            requested_art,
+                            _art_digits(str(row.get("character_id"))),
+                            family_bases,
+                        )
+                        or _same_art_family(
+                            requested_art,
+                            _story_owner_art(str(row.get("key") or "")),
+                            family_bases,
+                        )
+                    )
+                )
+            )
+        }
+        if not matches and not story_owners:
+            continue
+        resolved_requests.add(requested)
+        selected_characters.add(requested)
+        selected_characters.update(story_owners)
+        for row in matches:
+            selected_rows.append(row)
+            if row.get("id") is not None:
+                selected_characters.add(str(row["id"]))
+            selected_arts.update(_delete_row_art_ids(row))
+        if requested_art:
+            selected_arts.add(requested_art)
+
+    for row in rows:
+        identifier = str(row.get("id")) if row.get("id") is not None else ""
+        row_arts = _delete_row_art_ids(row)
+        if identifier in selected_characters or (
+            re.fullmatch(r"[0-9]{9}", identifier)
+            and any(_same_art_family(identifier, art, family_bases) for art in selected_arts)
+        ):
+            selected_rows.append(row)
+            selected_arts.update(_delete_row_art_ids(row))
+    selected_rows = list({id(row): row for row in selected_rows}.values())
+    family_seeds = tuple(selected_arts)
+    selected_arts.update(
+        art
+        for entry in entries
+        for art in _entry_art_ids(entry)
+        if any(_same_art_family(art, selected, family_bases) for selected in family_seeds)
+    )
+
+    catalog_story_keys = {
+        str(row.get("key")) for row in stories
+        if isinstance(row.get("key"), str) and STORY_KEY_RE.fullmatch(row["key"])
+    }
+    known_stories = set(catalog_story_keys)
+    known_stories.update(key for key in known_keys if STORY_KEY_RE.fullmatch(key))
+    selected_stories: set[str] = set()
+    selected_voice_stories: set[str] = set()
+    for requested in story_keys:
+        selected_stories.update(
+            known for known in known_stories if _same_delete_story(requested, known)
+        )
+        selected_voice_stories.update(
+            known for known in catalog_story_keys
+            if _same_delete_story(requested, known)
+        )
+        if not any(_same_delete_story(requested, known) for known in catalog_story_keys):
+            selected_voice_stories.update(
+                known for known in known_keys if known == requested
+            )
+        selected_stories.update(
+            known for known in _story_program_keys(generation_root)
+            if _same_delete_story(requested, known)
+        )
+    for row in stories:
+        owner = str(row.get("character_id") or "")
+        owner_art = _art_digits(owner)
+        script_art = _story_owner_art(str(row.get("key") or ""))
+        if (
+            owner in selected_characters
+            or any(
+                _same_art_family(owner_art, art, family_bases) for art in selected_arts
+            )
+            or any(
+                _same_art_family(script_art, art, family_bases) for art in selected_arts
+            )
+        ):
+            key = row.get("key")
+            if isinstance(key, str) and STORY_KEY_RE.fullmatch(key):
+                selected_stories.add(key)
+                selected_voice_stories.add(key)
+                story_art = _story_owner_art(key)
+                if story_art:
+                    selected_arts.add(story_art)
+    selected_stories = {
+        key
+        for selected in tuple(selected_stories)
+        for key in known_stories
+        if _same_delete_story(selected, key)
+    } | selected_stories
+    selected_voice_stories = {
+        key for key in selected_voice_stories
+        if any(_same_delete_story(key, selected) for selected in selected_stories)
+    }
+    selected_units = {unit for unit, _members in _story_units(sorted(selected_stories))}
+    selected_voice_keys = set(selected_voice_stories) | set(selected_stories)
+
+    story_candidates = _expand_delete_story_references(
+        selected_units, entries, generation_root,
+        voice_story_keys=selected_voice_keys,
+    )
+    if not selected_characters:
+        story_candidates.difference_update(
+            str(entry.get("key") or "")
+            for entry in entries
+            if entry.get("kind") in {
+                "charastand", "icon", "live2d", "spine", "emo", "cutin"
+            }
+            or (
+                entry.get("kind") == "voice"
+                and CHARACTER_VOICE_FILE_RE.search(PurePosixPath(str(entry.get("key") or "")).name)
+            )
+        )
+    story_candidates.update(selected_stories)
+    story_candidates.update(
+        key for key in known_keys
+        if key in selected_stories
+        or any(_same_delete_story(key, selected) for selected in selected_stories)
+    )
+    role_candidates = _role_resource_keys(entries, selected_arts, selected_rows, generation_root)
+    for row in selected_rows:
+        role_candidates.update(
+            value for value in _nested_string_values(row) if value in known_keys
+        )
+    candidates = (story_candidates | role_candidates).intersection(known_keys)
+
+    protected: set[str] = set()
+    for row in rows:
+        identifier = str(row.get("id")) if row.get("id") is not None else ""
+        arts = _delete_row_art_ids(row)
+        if identifier in selected_characters or (
+            re.fullmatch(r"[0-9]{9}", identifier)
+            and any(_same_art_family(identifier, art, family_bases) for art in selected_arts)
+        ) or (
+            str(row.get("art_id") or "")
+            and any(
+                _same_art_family(
+                    _art_digits(str(row.get("art_id"))), art, family_bases
+                )
+                for art in selected_arts
+            )
+        ):
+            continue
+        portrait_key = row.get("portrait_key")
+        if isinstance(portrait_key, str) and portrait_key in known_keys:
+            protected.add(portrait_key)
+        protected.update(_role_resource_keys(entries, arts, [row], generation_root))
+
+    all_programs = _story_program_keys(generation_root)
+    if not all_programs:
+        all_programs = {
+            str(row.get("key")) for row in stories
+            if isinstance(row.get("key"), str)
+        }
+    surviving = {
+        key for key in all_programs
+        if not any(_same_delete_story(key, selected) for selected in selected_units)
+    }
+    surviving.update(
+        key for key in known_stories
+        if not any(_same_delete_story(key, selected) for selected in selected_units)
+    )
+    surviving_units = {unit for unit, _members in _story_units(sorted(surviving))}
+    surviving_voice_stories = {
+        key for key in catalog_story_keys
+        if not any(_same_delete_story(key, selected) for selected in selected_units)
+    }
+    live_references = _expand_delete_story_references(
+        surviving_units, entries, generation_root,
+        voice_story_keys=surviving | surviving_voice_stories,
+    )
+    live_references.update(_story_resource_references(generation_root, surviving, entries))
+    selected_keys = candidates - protected - live_references
+    selected_keys.intersection_update(known_keys)
+
+    return {
+        "keys": sorted(selected_keys),
+        "story_keys": sorted(selected_stories),
+        "character_ids": sorted(selected_characters),
+        "art_ids": sorted(selected_arts),
+    }
+
+
+def _filter_delete_artifacts(
+    payloads: Mapping[str, bytes], plan: Mapping[str, list[str]]
+) -> dict[str, bytes]:
+    """删除角色/剧情派生文档并改写 catalog 身份字段以外的内容。"""
+    result = dict(payloads)
+    raw_catalog = result.get("catalog.json")
+    if not isinstance(raw_catalog, bytes):
+        raise ValueError("DOTABYSS 删除派生结果缺少 catalog.json")
+    try:
+        catalog = json.loads(raw_catalog.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("DOTABYSS 删除派生目录不是有效 JSON") from exc
+    if not isinstance(catalog, dict):
+        raise ValueError("DOTABYSS 删除派生目录必须是对象")
+
+    stories = set(plan.get("story_keys", []))
+    story_units = {unit for unit, _members in _story_units(sorted(stories))}
+    remove_paths: set[str] = set()
+    for path in result:
+        normalized = path.replace("\\", "/").removeprefix("derived/")
+        if normalized.startswith("stories/") and normalized.endswith(".json"):
+            story_key = PurePosixPath(normalized).stem
+            if any(_same_delete_story(story_key, selected) for selected in story_units):
+                remove_paths.add(path)
+    character_ids = set(plan.get("character_ids", [])) | set(plan.get("art_ids", []))
+    for identifier in character_ids:
+        remove_paths.add(f"voices/{identifier}.json")
+    for key in set(plan.get("keys", [])):
+        if re.search(r"CharaStand[0-9]{9}[GX]\.prefab$", key, re.IGNORECASE):
+            remove_paths.add(
+                f"portraits/{hashlib.sha256(key.encode('utf-8')).hexdigest()[:32]}.json"
+            )
+    live2d = catalog.get("live2d")
+    if isinstance(live2d, Mapping):
+        grouped = _models_by_art({str(key): str(value) for key, value in live2d.items()})
+        for art in plan.get("art_ids", []):
+            for item in grouped.get(art, []):
+                remove_paths.add(str(item.get("path") or ""))
+                remove_paths.add(f"live2d/{item['id']}.json")
+    for path in remove_paths:
+        if path:
+            result.pop(path, None)
+            result.pop(f"derived/{path}", None)
+    _filter_delete_catalog(catalog, plan)
+    result["catalog.json"] = _json_bytes(catalog)
+    return result
+
+
+def _filter_delete_overlay(
+    document: Mapping[str, Any], plan: Mapping[str, list[str]]
+) -> dict[str, Any] | None:
+    """按计划 keys、剧情键与目录补丁筛选 overlay；无剩余内容时返回 None。"""
+    filtered = dict(document)
+    keys = set(plan.get("keys", []))
+    stories = list(plan.get("story_keys", []))
+    characters = set(plan.get("character_ids", []))
+    arts = set(plan.get("art_ids", []))
+    portrait_hashes = {
+        hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+        for key in keys
+        if re.search(r"CharaStand[0-9]{9}[GX]\.prefab$", key, re.IGNORECASE)
+    }
+    patch = document.get("catalog")
+    catalog_patch: dict[str, Any] | None = None
+    removed_models: set[str] = set()
+    removed_model_paths: set[str] = set()
+    if isinstance(patch, Mapping):
+        catalog_patch = dict(patch)
+        before = catalog_patch.get("live2d")
+        before_models = dict(before) if isinstance(before, Mapping) else {}
+        _filter_delete_catalog(catalog_patch, plan)
+        after = catalog_patch.get("live2d")
+        after_models = after if isinstance(after, Mapping) else {}
+        for model_id, path in before_models.items():
+            if str(model_id) in after_models:
+                continue
+            removed_models.add(str(model_id))
+            if isinstance(path, str):
+                removed_model_paths.add(path.replace("\\", "/").removeprefix("derived/"))
+
+    def deleted(row: Any) -> bool:
+        if not isinstance(row, Mapping):
+            return False
+        key = row.get("key")
+        if not isinstance(key, str):
+            return False
+        if key in keys:
+            return True
+        normalized = key.replace("\\", "/").removeprefix("derived/")
+        if normalized.endswith(".json"):
+            stem = PurePosixPath(normalized).stem
+            if normalized.startswith("stories/") and any(
+                _same_delete_story(stem, selected) for selected in stories
+            ):
+                return True
+            if normalized.startswith("voices/") and (
+                stem in characters or stem in arts
+            ):
+                return True
+            if normalized.startswith("portraits/") and stem in portrait_hashes:
+                return True
+            if normalized.startswith("live2d/") and (
+                stem in removed_models or normalized in removed_model_paths
+            ):
+                return True
+        return False
+
+    entries = document.get("entries", [])
+    filtered["entries"] = [
+        row for row in entries if not deleted(row)
+    ] if isinstance(entries, list) else entries
+    if catalog_patch is not None:
+        if _delete_catalog_has_content(catalog_patch):
+            filtered["catalog"] = catalog_patch
+        else:
+            filtered.pop("catalog", None)
+    if not filtered.get("entries") and "catalog" not in filtered:
+        return None
+    return filtered
+
+
 def _catalog_story_meta(unit_key: str) -> StoryMeta:
     """给官方目录已登记、主数据尚未收录的章节造占位元数据。
 
@@ -3549,6 +4365,82 @@ def _merge_partial_derived(
     return merged
 
 
+def _backfill_roster_voice_from_payloads(
+    payloads: dict[str, bytes], root: Path
+) -> dict[str, bytes]:
+    """合并后把名册的语音条目指回上一代已落盘的语音文档。
+
+    官方目录补入的角色行没有主数据语音生成路径，上一代的
+    ``voices/<id>.json`` 与音频文件却还在活树里。不回填时页面会显示
+    「未下载」，而音频明明可播。只认文档真实存在且至少一条 cue 的音频
+    文件落盘的行；其余保持 ``voice=None``，交给 ``_prune_unbacked_voice``
+    做最终收敛。
+
+    Args:
+        payloads: 合并后的派生文件（会被就地修整 ``catalog.json``）。
+        root: 本代游戏根目录，用来核对 cue 音频文件。
+
+    Returns:
+        dict[str, bytes]: 同一 payloads 字典（已回填时重写了目录）。
+    """
+    data = payloads.get("catalog.json")
+    if data is None:
+        return payloads
+    try:
+        catalog = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return payloads
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("roster"), list):
+        return payloads
+    changed = False
+    for row in catalog["roster"]:
+        if not isinstance(row, dict):
+            continue
+        voice = row.get("voice")
+        if isinstance(voice, Mapping):
+            try:
+                if int(voice.get("count") or 0) > 0:
+                    continue
+            except (TypeError, ValueError):
+                pass
+        identifier = str(row.get("id") or "")
+        if not identifier:
+            continue
+        base_art = _art_digits(str(row.get("art_id") or ""))
+        ordered_arts = ([base_art] if base_art else []) + sorted(
+            art for art in _roster_art_prefixes(row) if art != base_art
+        )
+        candidates = [identifier] + [
+            art for art in ordered_arts if art != identifier
+        ]
+        for candidate in candidates:
+            path_key = f"{CHARACTER_VOICE_DIR}/{candidate}.json"
+            raw = payloads.get(path_key)
+            if not isinstance(raw, bytes):
+                continue
+            try:
+                document = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            cues = document.get("cues") if isinstance(document, Mapping) else None
+            if not isinstance(cues, list):
+                continue
+            kept = 0
+            for cue in cues:
+                if not isinstance(cue, Mapping):
+                    continue
+                cue_path = _safe_generation_path(root, cue.get("path"))
+                if cue_path is not None and cue_path.is_file():
+                    kept += 1
+            if kept:
+                row["voice"] = {"path": path_key, "count": kept}
+                changed = True
+                break
+    if changed:
+        payloads["catalog.json"] = _json_bytes(catalog)
+    return payloads
+
+
 def _prune_unbacked_voice(
     payloads: dict[str, bytes], root: Path
 ) -> dict[str, bytes]:
@@ -3967,6 +4859,69 @@ def _attach_official_voice_documents(
         path = f"{CHARACTER_VOICE_DIR}/{identifier}.json"
         payloads[path] = _json_bytes(document)
         row["voice"] = {"path": path, "count": len(cues)}
+
+
+def _attach_reused_official_voice_documents(
+    roster: list[Any],
+    entries: list[Any],
+    root: Path,
+    identity: Mapping[str, Any],
+    payloads: dict[str, bytes],
+) -> None:
+    """官方目录复用路径回填已有语音文档，必要时从本代 outv 条目生成。"""
+    voices = _voice_entries(entries, root)
+    for row in roster:
+        if not isinstance(row, dict) or row.get("voice") is not None:
+            continue
+        identifier = str(row.get("id") or "")
+        if not identifier:
+            continue
+
+        art_prefixes = _roster_art_prefixes(row)
+        base_art = _art_digits(str(row.get("art_id") or ""))
+        ordered_arts = ([base_art] if base_art else []) + sorted(
+            art for art in art_prefixes if art != base_art
+        )
+        document_paths = [f"{CHARACTER_VOICE_DIR}/{identifier}.json"]
+        document_paths.extend(
+            f"{CHARACTER_VOICE_DIR}/{art}.json"
+            for art in ordered_arts
+            if f"{CHARACTER_VOICE_DIR}/{art}.json" not in document_paths
+        )
+        for path in document_paths:
+            data = payloads.get(path)
+            if not isinstance(data, bytes):
+                continue
+            try:
+                document = json.loads(data.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            cues = document.get("cues") if isinstance(document, Mapping) else None
+            if not isinstance(cues, list):
+                continue
+            row["voice"] = {"path": path, "count": len(cues)}
+            break
+        if row.get("voice") is not None:
+            continue
+
+        for art in ordered_arts:
+            entry = voices.get(art)
+            if entry is None:
+                continue
+            cues = _voice_cues(entry, root)
+            if not cues:
+                continue
+            document = _character_voice_document(
+                identity,
+                identifier,
+                str(row.get("name") or ""),
+                art,
+                cues,
+            )
+            path = f"{CHARACTER_VOICE_DIR}/{identifier}.json"
+            payloads[path] = _json_bytes(document)
+            row["voice"] = {"path": path, "count": len(cues)}
+            break
 
 
 def _art_digits(value: str) -> str:

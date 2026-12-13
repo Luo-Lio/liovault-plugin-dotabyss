@@ -19,10 +19,11 @@ import { StoryParticles } from '../../core/story-particles.js'
 const DESIGN_WIDTH = 1920
 const DESIGN_HEIGHT = 1080
 /**
- * 立绘预制体单位到 1920×1080 设计稿的换算。
+ * 原始舞台单位到 1920×1080 设计稿的换算。
  *
- * 图层矩形与 ``charaMask`` 参数来自 3072×1728 的原始舞台坐标
- * （``1536,1536`` 是遮罩全开），设计稿宽 1920，故为 ``1920 / 3072``。
+ * 图层矩形、``charamove`` 坐标与 ``charaMask`` 参数同在 3072×1728 的
+ * 原始舞台坐标（``1536,1536`` 是遮罩全开），设计稿宽 1920，故统一为
+ * ``1920 / 3072``。站位不换算会把同一原始坐标里的两人推得过开。
  * 248 份立绘的并集高度中位数 1441 乘该值约等于 900，即
  * :data:`PORTRAIT_HEIGHT`，可作交叉印证。
  */
@@ -400,7 +401,8 @@ export class StoryScene {
   }
 
   /**
-   * 把角色放到舞台坐标；脚本给的是相对中心的设计单位。
+   * 把角色放到舞台坐标；``actor.x/y`` 相对舞台中心，存原始舞台单位
+   * 换算到的设计稿单位（换算在 ``charamove`` 处理处完成）。
    * 角色根是 0×0 锚点，图层按预制体矩形相对它摆放，缩放围绕锚点。
    * @param {object} actor - 角色。
    * @param {number} [duration=0] - 动画秒数。
@@ -440,16 +442,18 @@ export class StoryScene {
   }
 
   /**
-   * 套上 ``charaMask`` 窗口：脚本左右两量分别是锚点左、右的可见范围
-   * （``1536,1536`` 全开，``0,0`` 全关）。maskTime 的动画暂不做，
+   * 套上 ``charaMask`` 窗口：脚本左右两量分别是锚点左、右的可见范围，
+   * ``0`` 表示该侧不裁剪（``0,0`` 与 ``1536,1536`` 都是全开）。全脚本里
+   * 两人同台时内侧量是 400–550、外侧量是 1536（或 0=不限），即只裁掉
+   * 朝向画面中心、会与对方重叠的那部分。maskTime 的动画暂不做，
    * 直接落到终态。
    *
    * 裁剪逐图层做：角色根与 body 都是 0×0（定位靠锚点、图层各自有矩形），
    * 把 clip-path 挂到 body 上会按 0 尺寸盒把整身裁掉。
    *
    * @param {object} actor - 角色。
-   * @param {number} left - 锚点左侧可见范围（原始舞台单位）。
-   * @param {number} right - 锚点右侧可见范围（原始舞台单位）。
+   * @param {number} left - 锚点左侧可见范围（原始舞台单位，0=不限）。
+   * @param {number} right - 锚点右侧可见范围（原始舞台单位，0=不限）。
    * @returns {void}
    */
   applyMask(actor, left, right) {
@@ -474,8 +478,10 @@ export class StoryScene {
    * @returns {void}
    */
   clipLayer(actor, el, x, width) {
-    const maskLeft = Math.max(0, Number(actor.maskLeft) || 0) * PORTRAIT_UNIT
-    const maskRight = Math.max(0, Number(actor.maskRight) || 0) * PORTRAIT_UNIT
+    const rawLeft = Math.max(0, Number(actor.maskLeft) || 0)
+    const rawRight = Math.max(0, Number(actor.maskRight) || 0)
+    const maskLeft = rawLeft === 0 ? Infinity : rawLeft * PORTRAIT_UNIT
+    const maskRight = rawRight === 0 ? Infinity : rawRight * PORTRAIT_UNIT
     const leftEdge = Number(x) || 0
     const layerWidth = Number(width) || 0
     const half = DESIGN_WIDTH / 2
@@ -665,6 +671,7 @@ export class StoryScene {
         actor.el.hidden = op === 'objecthide'
         actor.el.style.opacity = op === 'objecthide' ? '0' : '1'
         if (op === 'objectshow') this.face(actor)
+        else this.applyMask(actor, 1536, 1536)
       }
       return true
     }
@@ -676,9 +683,13 @@ export class StoryScene {
         // 模式语义：Set 与以 Target 结尾的是绝对目标，其余（EaseOut、Linear、
         // EaseIn 等）给的是相对位移量。全脚本统计里带 Target 的值域与 Set
         // 同级（±400 一类），不带 Target 的多为 ±100 以内的步进。
+        // 值域与图层、遮罩同属 3072 原始舞台坐标，先按 PORTRAIT_UNIT
+        // 换算到设计稿，绝对目标与相对步进都换算，避免与已换算的
+        // 立绘图层、遮罩窗口错位。
         const mode = String(a[1] ?? '')
         const absolute = /^Set$/iu.test(mode) || /Target$/iu.test(mode)
-        actor[field] = absolute ? number(a[3]) : actor[field] + number(a[3])
+        const value = number(a[3]) * PORTRAIT_UNIT
+        actor[field] = absolute ? value : actor[field] + value
         await this.place(actor, number(a[4]), instant)
       } else if (op === 'charascale') {
         actor.scale = number(a[1], 1)
@@ -702,6 +713,9 @@ export class StoryScene {
         const opacity = op === 'charahide' ? 0 : op === 'charashowalpha' ? number(a[1], 1) : 1
         await player.animate(actor.el, { opacity: String(opacity) }, number(a[op === 'charashowalpha' ? 2 : 1]), instant)
         actor.el.hidden = opacity === 0
+        // 隐藏等于离场：再次登台时遮罩复位全开。脚本在需要裁剪时会在
+        // 登台后或登台前显式发 charaMask，不依赖跨隐藏周期的旧窗口。
+        if (op === 'charahide') this.applyMask(actor, 1536, 1536)
       } else if (op === 'charafocusonall') {
         for (const item of this.actors.values()) item.body.style.filter = ''
       } else if (op === 'characolor') {

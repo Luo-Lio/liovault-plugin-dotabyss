@@ -451,9 +451,10 @@ def refresh_download_manifest(
 ) -> tuple[str, dict[str, Any], CatalogCandidate]:
     """刷新 DOTABYSS 下载清单并返回版本对比结论。
 
-    清单来源只有官方公开 catalog：本机装过游戏时以已安装清单的 catalog 为基线、
-    公开目录只补新增素材；没有本机安装时直接用公开 catalog 构建整份清单。主数据
-    是可选输入，缺失不影响清单重建。
+    候选为官方公开 catalog 时，始终以该 WebGL catalog 和对应 bundle 根重建整份
+    清单。Windows 目录的 bundle 已从 CDN 下线；将 Windows 与 WebGL 键折叠比较后，
+    Windows catalog 的资源键是 WebGL catalog 的子集，因此改用 WebGL 不会漏掉资源。
+    候选不是官方目录时保留现有清单选择行为。主数据是可选输入，缺失不影响清单重建。
 
     Args:
         cdn: 已安装目录的 bundle 根地址。
@@ -464,9 +465,8 @@ def refresh_download_manifest(
         on_progress: 可选的进度回调，接收 ``ProgressEvent`` 形状的对象。
         write: ``False`` 时只比较，不重写下载清单（``dsv index --check``）。
         fresh_install: 首次安装（资源库还没有这个游戏的代际）时为 ``True``。
-            此时即使本机装有 DOTABYSS 也忽略它的 catalog，整份清单只按当前
-            公开 WebGL 目录重建，避免旧 Windows 目录里的 bundle 已从 CDN
-            下线、首装下到一半报 403。更新已安装库时仍走本机基线加公开补充。
+            此时即使本机装有 DOTABYSS 也忽略它的 catalog。官方候选始终只按当前
+            公开 WebGL 目录重建，避免 Windows 目录里已下线的 bundle 返回 403。
         should_cancel: 可选的取消谓词；检查更新期间收到取消请求时中断，
             抛出 :class:`core.game_update_contract.CancelRequested` 由任务
             层转成取消状态。``None`` 时行为不变。
@@ -583,9 +583,9 @@ def refresh_download_manifest(
         notify("publish", f"清单已重建 → {new[:12]}")
         return f"清单已重建 {new[:12]}（资源版本未变）", doc, candidate
 
-    notify("export", "按公开目录补充新增素材…")
+    notify("export", "按公开 WebGL 目录重建下载清单…")
     check_cancel()
-    if preferred_catalog is None:
+    if candidate.source == "official" or preferred_catalog is None:
         doc, _module = load_local_snapshot(
             catalog_path=candidate.path,
             source_mode=SOURCE_MODE_OFFICIAL,

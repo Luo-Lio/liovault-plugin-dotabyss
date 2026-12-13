@@ -94,6 +94,7 @@ const rosterState = { q: '', sort: 'id-asc', favOnly: false, filters: new Set() 
 let favorites = readFavorites()
 /** 当前打开的角色 id；重复进入同一角色时只恢复鉴赏页，不重建。 */
 let detailId = ''
+const deleteConfirmState = { target: null, busy: false }
 
 let archive = null
 let manifestGame = null
@@ -304,6 +305,42 @@ const dom = {
   debugFoot: byId('paDebugFoot'),
   debugClose: document.querySelector('#paDebug [data-pa-debug-close]'),
 }
+
+dom.deleteCharacter = el('button', 'pa-delete-character', '删除该角色资源')
+dom.deleteCharacter.type = 'button'
+dom.deleteCharacter.id = 'paDeleteCharacter'
+dom.deleteCharacter.hidden = true
+dom.deleteCharacter.setAttribute('aria-haspopup', 'dialog')
+dom.deleteCharacter.setAttribute('aria-controls', 'paDeleteSheet')
+dom.deleteCharacter.setAttribute('aria-expanded', 'false')
+dom.detailFav.before(dom.deleteCharacter)
+
+dom.deleteScrim = el('div', 'pa-sheet-scrim')
+dom.deleteScrim.id = 'paDeleteScrim'
+dom.deleteScrim.hidden = true
+dom.deleteSheet = el('section', 'pa-sheet pa-delete-sheet')
+dom.deleteSheet.id = 'paDeleteSheet'
+dom.deleteSheet.hidden = true
+dom.deleteSheet.setAttribute('role', 'dialog')
+dom.deleteSheet.setAttribute('aria-modal', 'true')
+dom.deleteTitle = el('h2', '', '删除资源')
+dom.deleteTitle.id = 'paDeleteTitle'
+const deleteHead = el('header', 'pa-sheet-head')
+deleteHead.append(dom.deleteTitle)
+dom.deleteSheet.setAttribute('aria-labelledby', dom.deleteTitle.id)
+dom.deleteCopy = el('p', 'pa-delete-copy')
+dom.deleteCopy.id = 'paDeleteCopy'
+const deleteBody = el('div', 'pa-delete-body')
+deleteBody.append(dom.deleteCopy)
+dom.deleteSheet.setAttribute('aria-describedby', dom.deleteCopy.id)
+const deleteFoot = el('footer', 'pa-sheet-foot')
+dom.deleteCancel = el('button', 'pa-btn pa-btn-ghost', '取消')
+dom.deleteCancel.type = 'button'
+dom.deleteSubmit = el('button', 'pa-btn pa-btn-danger', '确认删除')
+dom.deleteSubmit.type = 'button'
+deleteFoot.append(dom.deleteCancel, dom.deleteSubmit)
+dom.deleteSheet.append(deleteHead, deleteBody, deleteFoot)
+document.body.append(dom.deleteScrim, dom.deleteSheet)
 
 /* ---------------- theme ---------------- */
 const root = document.documentElement
@@ -1399,6 +1436,7 @@ function chapterRow(chapter, index, active, arc) {
  */
 function episodeRow(story, index, active, unit = 'EP', { cover = '' } = {}) {
   const item = el('li')
+  const row = el('div', 'pa-ep-row')
   const button = el('button', 'pa-ep' + (active ? ' is-active' : '') + (story.playable ? '' : ' is-blocked') + (cover ? ' has-cover' : ''))
   button.type = 'button'
   button.dataset.episode = String(index)
@@ -1435,8 +1473,38 @@ function episodeRow(story, index, active, unit = 'EP', { cover = '' } = {}) {
     button.append(el('span', 'pa-ep-no', unit + ' ' + pad2(index + 1)))
   }
   button.append(body, state)
-  item.append(button)
+  const remove = el('button', 'pa-ep-delete')
+  remove.type = 'button'
+  remove.dataset.paDeleteStory = 'true'
+  remove.dataset.storyKey = String(story.key || '')
+  remove.dataset.storyTitle = String(story.title || '本集剧情')
+  remove.hidden = !isLocal || !story.key
+  remove.title = '删除本集资源'
+  remove.setAttribute('aria-label', '删除「' + (story.title || '本集剧情') + '」的剧情资源')
+  remove.setAttribute('aria-haspopup', 'dialog')
+  remove.setAttribute('aria-controls', 'paDeleteSheet')
+  remove.setAttribute('aria-expanded', 'false')
+  remove.append(deleteIcon())
+  row.dataset.hasDelete = String(!remove.hidden)
+  row.append(button, remove)
+  item.append(row)
   return item
+}
+
+/** @returns {SVGElement} 单集删除按钮使用的图标。 */
+function deleteIcon() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 20 20')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '1.5')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  const bin = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  bin.setAttribute('d', 'M4.5 6h11M8 6V4.2h4V6m2.8 0-.7 10H5.9L5.2 6m3 3v4m3.6-4v4')
+  svg.append(bin)
+  return svg
 }
 
 /** @param {HTMLElement} list - 单集容器。 @param {number} active - 选中下标。 @returns {void} */
@@ -2128,6 +2196,7 @@ function setDetailHeader(character, index) {
 
 /** @param {object} character - 角色。 @returns {void} */
 function updateDetailDownloads(character) {
+  syncDeleteAvailability()
   const id = String(character.id)
   const groups = batchGroups[id] || { sprites: [], voice: [] }
   const stories = storyGroups[id] || { story: [], r18: [] }
@@ -2256,6 +2325,7 @@ function buildCharacterStory(character, index, panel) {
     })
   }
   list.addEventListener('click', (event) => {
+    if (handleEpisodeDeleteClick(event)) return
     const button = event.target.closest('[data-episode]')
     if (!button) return
     const storyIndex = Number(button.dataset.episode)
@@ -2428,23 +2498,28 @@ function viewTaskPayload(payload) {
  * 提交一个下载任务；失败只提示，不影响页面。
  * @param {object} payload - `startTask` 参数。
  * @param {string} label - 成功提示里的资源名。
- * @returns {Promise<void>}
+ * @returns {Promise<boolean>} 任务已提交或已存在时为 true。
  */
 async function submitTask(payload, label) {
   if (!isLocal) return
+  const deleting = payload?.action === 'delete'
   try {
     const taskId = await startTask(viewTaskPayload(payload))
     trackViewTask(taskId)
     openTasks()
-    showToast('已提交' + label + '下载。')
+    showToast(deleting ? '已提交删除' + label + '。' : '已提交' + label + '下载。')
+    return true
   } catch (error) {
     const message = errorMessage(error)
     if (/HTTP 409\b[\s\S]*已有任务/u.test(message)) {
       openTasks()
-      showToast('相同范围的下载已在任务队列中，可在任务面板查看。')
-      return
+      showToast(deleting
+        ? '相同范围的删除任务已在任务队列中，可在任务面板查看。'
+        : '相同范围的下载已在任务队列中，可在任务面板查看。')
+      return true
     }
     showToast('提交失败：' + message)
+    return false
   }
 }
 
@@ -2501,6 +2576,94 @@ async function downloadCharacter(kind) {
 /* ---------------- layers ---------------- */
 const layerState = { sheet: null, scrim: null, trigger: null }
 const hideTimers = new WeakMap()
+
+/** @returns {void} 按会话权限更新页面中所有删除入口。 */
+function syncDeleteAvailability() {
+  if (dom.deleteCharacter) dom.deleteCharacter.hidden = !isLocal
+  for (const button of document.querySelectorAll('[data-pa-delete-story]')) {
+    button.hidden = !isLocal || !button.dataset.storyKey
+    const row = button.closest('.pa-ep-row')
+    if (row) row.dataset.hasDelete = String(!button.hidden)
+  }
+}
+
+/** @param {object} target - 单个待删除角色或单集。 @param {HTMLElement} trigger - 打开弹层的按钮。 @returns {void} */
+function openDeleteConfirm(target, trigger) {
+  if (!isLocal || deleteConfirmState.busy || !target || !trigger) return
+  const isCharacter = target.kind === 'character'
+  const id = String(target.id ?? '')
+  const key = String(target.key ?? '')
+  if ((isCharacter && !id) || (!isCharacter && (!key || target.kind !== 'story'))) return
+  const name = String(target.name || (isCharacter ? '该角色' : '本集剧情'))
+  deleteConfirmState.target = isCharacter
+    ? { kind: 'character', id, name }
+    : { kind: 'story', key, name }
+  dom.deleteTitle.textContent = isCharacter ? '删除角色资源' : '删除本集资源'
+  dom.deleteCopy.textContent = isCharacter
+    ? `将删除「${name}」的剧情、专属语音与立绘。仍被其他剧情引用的立绘会保留，其他角色与无关剧情不在本次删除目标内。此操作不可撤销，但可以重新下载。`
+    : `将删除「${name}」的单集剧情脚本及本集独占资源。与同章其他集共用的素材会保留，角色级立绘、语音不在本次删除目标内。此操作不可撤销，但可以重新下载。`
+  dom.deleteSubmit.disabled = false
+  dom.deleteSubmit.textContent = '确认删除'
+  dom.deleteCancel.disabled = false
+  openLayer(dom.deleteSheet, dom.deleteScrim, trigger)
+}
+
+/** @param {object|null} target - 当前确认目标。 @returns {Promise<boolean>} 是否已提交或已在队列中。 */
+async function submitDeleteRequest(target) {
+  if (!isLocal || !target) return false
+  if (target.kind === 'character' && target.id) {
+    return submitTask({ game: GAME, action: 'delete', delete_characters: [String(target.id)] }, '角色「' + target.name + '」资源')
+  }
+  if (target.kind === 'story' && target.key) {
+    return submitTask({ game: GAME, action: 'delete', delete_stories: [String(target.key)] }, '单集「' + target.name + '」资源')
+  }
+  return false
+}
+
+/** @returns {void} 取消删除确认并恢复触发按钮焦点。 */
+function cancelDeleteConfirm() {
+  closeLayer(true)
+  if (!deleteConfirmState.busy) deleteConfirmState.target = null
+}
+
+/** @returns {Promise<boolean>} 提交当前确认中的删除任务。 */
+async function confirmDelete() {
+  const target = deleteConfirmState.target
+  if (!isLocal || !target || deleteConfirmState.busy) return false
+  deleteConfirmState.busy = true
+  dom.deleteSubmit.disabled = true
+  dom.deleteSubmit.textContent = '正在提交…'
+  dom.deleteCancel.disabled = true
+  let submitted = false
+  try {
+    submitted = await submitDeleteRequest(target)
+  } catch (error) {
+    showToast('提交失败：' + errorMessage(error))
+  }
+  deleteConfirmState.busy = false
+  if (submitted) {
+    deleteConfirmState.target = null
+    if (layerState.sheet === dom.deleteSheet) closeLayer(false)
+    return true
+  }
+  dom.deleteSubmit.disabled = false
+  dom.deleteSubmit.textContent = '确认删除'
+  dom.deleteCancel.disabled = false
+  return false
+}
+
+/** @param {Event} event - 单集列表的点击事件。 @returns {boolean} 是否为删除按钮点击。 */
+function handleEpisodeDeleteClick(event) {
+  const button = event.target.closest('[data-pa-delete-story]')
+  if (!button) return false
+  event.preventDefault()
+  event.stopPropagation()
+  if (!isLocal || !button.dataset.storyKey) return true
+  openDeleteConfirm({
+    kind: 'story', key: button.dataset.storyKey, name: button.dataset.storyTitle,
+  }, button)
+  return true
+}
 
 /** @returns {boolean} 是否有弹层打开。 */
 function layerOpen() {
@@ -3528,41 +3691,44 @@ function openBatch() {
     showToast('剧情目录还没有载入，等加载完成后再打开批量下载。')
     return
   }
-  if (!batchDialog) {
-    batchDialog = createBatchDownload({
-      title: '批量下载资源',
-      note: '按角色挑选立绘、语音与剧情；仅 R18 是剧情下的子项，只取其中的 R18 部分。立绘、语音各自提交任务，剧情与仅 R18 合并为一个任务，并连带下载各自剧情引用素材。只取本机缺少的资源。',
-      characters: archive.characters.map((character) => {
-        const id = String(character.id)
-        const groups = batchGroups[id] || { sprites: [], voice: [] }
-        const stories = storyGroups[id] || { story: [], r18: [] }
-        const parts = []
-        if (groups.sprites.length) parts.push('立绘 ' + groups.sprites.length)
-        if (groups.voice.length) parts.push('语音组 ' + groups.voice.length)
-        const storyCount = stories.story.length + stories.r18.length
-        if (storyCount) parts.push('剧情 ' + storyCount)
-        if (stories.r18.length) parts.push('仅 R18 ' + stories.r18.length)
-        return {
-          id,
-          name: characterName(character),
-          meta: parts.length ? parts.join(' · ') : '本代没有可下载素材',
-        }
-      }),
-      categories: BATCH_CATEGORIES,
-      available: (character, categoryId) => {
-        const groups = batchGroups[String(character.id)] || { sprites: [], voice: [] }
-        if (categoryId === 'sprites') return groups.sprites.length > 0
-        if (categoryId === 'voice') return groups.voice.length > 0
-        const stories = storyGroups[String(character.id)] || { story: [], r18: [] }
-        if (categoryId === 'story') return stories.story.length + stories.r18.length > 0
-        if (categoryId === 'r18') return stories.r18.length > 0
-        return false
-      },
-      buildPayloads: batchPayloads,
-      taskCount: (picks) => batchPayloads(picks).length,
-      onStart: submitBatch,
-    })
+  if (batchDialog) {
+    batchDialog.close(true)
+    batchDialog.destroy()
+    batchDialog = null
   }
+  batchDialog = createBatchDownload({
+    title: '批量下载资源',
+    note: '按角色挑选立绘、语音与剧情；仅 R18 是剧情下的子项，只取其中的 R18 部分。立绘、语音各自提交任务，剧情与仅 R18 合并为一个任务，并连带下载各自剧情引用素材。只取本机缺少的资源。',
+    characters: archive.characters.map((character) => {
+      const id = String(character.id)
+      const groups = batchGroups[id] || { sprites: [], voice: [] }
+      const stories = storyGroups[id] || { story: [], r18: [] }
+      const parts = []
+      if (groups.sprites.length) parts.push('立绘 ' + groups.sprites.length)
+      if (groups.voice.length) parts.push('语音组 ' + groups.voice.length)
+      const storyCount = stories.story.length + stories.r18.length
+      if (storyCount) parts.push('剧情 ' + storyCount)
+      if (stories.r18.length) parts.push('仅 R18 ' + stories.r18.length)
+      return {
+        id,
+        name: characterName(character),
+        meta: parts.length ? parts.join(' · ') : '本代没有可下载素材',
+      }
+    }),
+    categories: BATCH_CATEGORIES,
+    available: (character, categoryId) => {
+      const groups = batchGroups[String(character.id)] || { sprites: [], voice: [] }
+      if (categoryId === 'sprites') return groups.sprites.length > 0
+      if (categoryId === 'voice') return groups.voice.length > 0
+      const stories = storyGroups[String(character.id)] || { story: [], r18: [] }
+      if (categoryId === 'story') return stories.story.length + stories.r18.length > 0
+      if (categoryId === 'r18') return stories.r18.length > 0
+      return false
+    },
+    buildPayloads: batchPayloads,
+    taskCount: (picks) => batchPayloads(picks).length,
+    onStart: submitBatch,
+  })
   if (!batchDialog) {
     showToast('这个代际没有可下载的素材分类。')
     return
@@ -3743,6 +3909,7 @@ dom.chapterDownload.addEventListener('click', () => {
   void submitTask({ game: GAME, limit: 0, quality: 'all', layer: 'all', allow_version_change: true, story_keys: keys }, '剧情 · ' + (chapter.title || '本章'))
 })
 dom.storyEpList.addEventListener('click', (event) => {
+  if (handleEpisodeDeleteClick(event)) return
   const button = event.target.closest('[data-episode]')
   if (!button) return
   selectEpisode(Number(button.dataset.episode))
@@ -3814,6 +3981,17 @@ dom.detailFav.addEventListener('click', () => {
   if (detailId) toggleFavorite(detailId)
 })
 
+dom.deleteCharacter.addEventListener('click', () => {
+  const character = archive?.characters.find((item) => String(item.id) === detailId)
+  if (!character) return
+  openDeleteConfirm({
+    kind: 'character', id: String(character.id), name: characterName(character),
+  }, dom.deleteCharacter)
+})
+dom.deleteCancel.addEventListener('click', cancelDeleteConfirm)
+dom.deleteScrim.addEventListener('click', cancelDeleteConfirm)
+dom.deleteSubmit.addEventListener('click', () => { void confirmDelete() })
+
 dom.dlSprites.addEventListener('click', () => { void downloadCharacter('sprites') })
 dom.dlVoice.addEventListener('click', () => { void downloadCharacter('voice') })
 dom.dlStory.addEventListener('click', () => {
@@ -3854,7 +4032,8 @@ document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return
   if (layerOpen()) {
     event.preventDefault()
-    closeLayer(true)
+    if (layerState.sheet === dom.deleteSheet) cancelDeleteConfirm()
+    else closeLayer(true)
     return
   }
   if (!dom.switchPop.hidden) {
@@ -3928,6 +4107,7 @@ window.addEventListener('popstate', () => applyRoute())
 const sessionReady = readSessionLocal().then((local) => {
   isLocal = local
   document.documentElement.dataset.remote = local ? '0' : '1'
+  syncDeleteAvailability()
   if (local) {
     updateDock = mountGameUpdateDock({
       game: GAME,

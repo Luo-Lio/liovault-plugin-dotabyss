@@ -13,12 +13,13 @@ import {
 } from '../../viewer/app/games/dotabyss/story-pages.js'
 import { characterStoryGroups } from '../../viewer/app/games/dotabyss/dotabyss-batch.js'
 import { isR18Story } from '../../viewer/app/games/dotabyss/dotabyss-story-series.js'
-import { pendingTaskProgress } from '../../viewer/app/games/dotabyss/dotabyss-tasks.js'
+import { pendingTaskProgress, taskTitle } from '../../viewer/app/games/dotabyss/dotabyss-tasks.js'
 import { portraitEntries } from '../../viewer/app/games/dotabyss/character-gallery.js'
 
 const html = readFileSync(new URL('../../viewer/app/games/dotabyss/index.html', import.meta.url), 'utf8')
 const css = readFileSync(new URL('../../viewer/app/games/dotabyss/page.css', import.meta.url), 'utf8')
 const js = readFileSync(new URL('../../viewer/app/games/dotabyss/page.js', import.meta.url), 'utf8')
+const batchDownload = readFileSync(new URL('../../viewer/app/core/batch-download.js', import.meta.url), 'utf8')
 const gallery = readFileSync(new URL('../../viewer/app/games/dotabyss/character-gallery.js', import.meta.url), 'utf8')
 const cover = readFileSync(new URL('../../viewer/app/games/dotabyss/story-cover.js', import.meta.url), 'utf8')
 
@@ -81,6 +82,170 @@ function extractLocalFunctions(names, context = {}) {
   })
   return runInNewContext(`${definitions.join('\n')}; ({ ${names.join(', ')} })`, context)
 }
+
+test('删除资源:入口存在且非本机不可用', () => {
+  assert.match(js, /dom\.deleteCharacter = el\('button', 'pa-delete-character', '删除该角色资源'\)/u)
+  assert.match(js, /dom\.deleteSheet\.hidden = true/u)
+  assert.match(js, /remove\.dataset\.paDeleteStory = 'true'/u)
+  assert.match(js, /remove\.hidden = !isLocal \|\| !story\.key/u)
+  assert.match(css, /\.pa-ep-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+28px/u)
+  assert.match(css, /\.pa-ep-delete:focus-visible/u)
+
+  const characterButton = { hidden: false }
+  const storyButton = {
+    hidden: false,
+    dataset: { storyKey: 'hmr_11180100012' },
+    closest: () => row,
+  }
+  const row = { dataset: {} }
+  const document = { querySelectorAll: () => [storyButton] }
+  const { syncDeleteAvailability } = extractLocalFunctions(['syncDeleteAvailability'], {
+    dom: { deleteCharacter: characterButton },
+    document,
+    isLocal: false,
+  })
+  syncDeleteAvailability()
+  assert.equal(characterButton.hidden, true)
+  assert.equal(storyButton.hidden, true)
+  assert.equal(row.dataset.hasDelete, 'false')
+})
+
+test('删除资源:单集删除点击阻止行选集冒泡', () => {
+  const calls = []
+  const button = {
+    dataset: { storyKey: 'hmr_11180100012', storyTitle: '深渊来信' },
+  }
+  const event = {
+    target: { closest: (selector) => selector === '[data-pa-delete-story]' ? button : null },
+    preventDefault: () => calls.push('prevent'),
+    stopPropagation: () => calls.push('stop'),
+  }
+  const { handleEpisodeDeleteClick } = extractLocalFunctions(['handleEpisodeDeleteClick'], {
+    isLocal: true,
+    openDeleteConfirm: (target, trigger) => calls.push([target.kind, target.key, target.name, trigger === button]),
+  })
+  assert.equal(handleEpisodeDeleteClick(event), true)
+  assert.deepEqual(calls, [
+    'prevent',
+    'stop',
+    ['story', 'hmr_11180100012', '深渊来信', true],
+  ])
+})
+
+test('删除资源:确认提交精确角色与归并单集 payload,取消不提交', async () => {
+  const submissions = []
+  const closes = []
+  const layerState = { sheet: null }
+  const makeControl = () => ({ disabled: false, textContent: '', setAttribute() {} })
+  const dom = {
+    deleteSheet: {},
+    deleteScrim: {},
+    deleteTitle: makeControl(),
+    deleteCopy: makeControl(),
+    deleteSubmit: makeControl(),
+    deleteCancel: makeControl(),
+  }
+  const context = {
+    isLocal: true,
+    GAME: 'dotabyss',
+    dom,
+    deleteConfirmState: { target: null, busy: false },
+    layerState,
+    openLayer: (sheet) => { layerState.sheet = sheet },
+    closeLayer: (restoreFocus) => {
+      closes.push(restoreFocus)
+      layerState.sheet = null
+    },
+    submitTask: async (...args) => {
+      submissions.push(args)
+      return true
+    },
+    errorMessage: (error) => String(error),
+    showToast: () => {},
+  }
+  const { openDeleteConfirm, submitDeleteRequest, cancelDeleteConfirm, confirmDelete } = extractLocalFunctions(
+    ['openDeleteConfirm', 'submitDeleteRequest', 'cancelDeleteConfirm', 'confirmDelete'], context,
+  )
+
+  openDeleteConfirm({ kind: 'story', key: 'hmr_11180100012', name: '深渊来信' }, {})
+  assert.match(dom.deleteCopy.textContent, /单集剧情脚本及本集独占资源/u)
+  assert.match(dom.deleteCopy.textContent, /共用的素材会保留/u)
+  assert.match(dom.deleteCopy.textContent, /角色级立绘、语音不在本次删除目标内/u)
+  assert.equal(await confirmDelete(), true)
+  assert.equal(JSON.stringify(submissions.pop()), JSON.stringify([
+    { game: 'dotabyss', action: 'delete', delete_stories: ['hmr_11180100012'] },
+    '单集「深渊来信」资源',
+  ]))
+
+  openDeleteConfirm({ kind: 'character', id: '111801000', name: '角色甲' }, {})
+  assert.equal(dom.deleteTitle.textContent, '删除角色资源')
+  assert.match(dom.deleteCopy.textContent, /剧情、专属语音与立绘/u)
+  assert.match(dom.deleteCopy.textContent, /仍被其他剧情引用的立绘会保留/u)
+  assert.match(dom.deleteCopy.textContent, /其他角色与无关剧情不在本次删除目标内/u)
+  assert.match(dom.deleteCopy.textContent, /不可撤销/u)
+  assert.equal(await confirmDelete(), true)
+  assert.equal(JSON.stringify(submissions.pop()), JSON.stringify([
+    { game: 'dotabyss', action: 'delete', delete_characters: ['111801000'] },
+    '角色「角色甲」资源',
+  ]))
+  assert.deepEqual(closes, [false, false])
+
+  openDeleteConfirm({ kind: 'story', key: 'hmr_11180100012', name: '深渊来信' }, {})
+  cancelDeleteConfirm()
+  assert.equal(context.deleteConfirmState.target, null)
+  assert.deepEqual(submissions, [])
+  assert.equal(closes.at(-1), true)
+})
+
+test('删除资源:提交忙碌时禁用控件并阻止重复提交', async () => {
+  const submissions = []
+  let finishSubmission
+  const dom = {
+    deleteSheet: {},
+    deleteSubmit: { disabled: false, textContent: '确认删除' },
+    deleteCancel: { disabled: false },
+  }
+  const context = {
+    isLocal: true,
+    GAME: 'dotabyss',
+    dom,
+    deleteConfirmState: {
+      target: { kind: 'character', id: '111801000', name: '角色甲' },
+      busy: false,
+    },
+    layerState: { sheet: null },
+    submitTask: (payload) => {
+      submissions.push(payload)
+      return new Promise((resolve) => { finishSubmission = resolve })
+    },
+  }
+  const { confirmDelete } = extractLocalFunctions(
+    ['submitDeleteRequest', 'confirmDelete'], context,
+  )
+
+  const first = confirmDelete()
+  assert.equal(context.deleteConfirmState.busy, true)
+  assert.equal(dom.deleteSubmit.disabled, true)
+  assert.equal(dom.deleteSubmit.textContent, '正在提交…')
+  assert.equal(dom.deleteCancel.disabled, true)
+  assert.equal(await confirmDelete(), false)
+  assert.equal(submissions.length, 1)
+  finishSubmission(true)
+  assert.equal(await first, true)
+})
+
+test('删除任务卡:按单角色和单集目录标题显示目标名', () => {
+  const archive = {
+    main: [],
+    side: [],
+    characters: [
+      { id: '111801000', name: '角色甲', stories: [] },
+    ],
+  }
+  assert.equal(taskTitle({ scope: { action: 'delete', delete_characters: ['111801000'] } }, { archive }), '删除资源 · 角色甲')
+  archive.main.push({ stories: [{ key: 'hmr_11180100012', title: '深渊来信' }] })
+  assert.equal(taskTitle({ scope: { action: 'delete', delete_stories: ['hmr_11180100012'] } }, { archive }), '删除资源 · 深渊来信')
+})
 
 test('角色资源:可下载语音不冒充已下载,剧情按可播放数显示', () => {
   const { rosterVoiceInfo, storyResourceInfo } = extractLocalFunctions(['rosterVoiceInfo', 'storyResourceInfo'])
@@ -196,6 +361,7 @@ test('角色详情:已全部可播时剧情入口仍启用并标记完成', () =
         dom,
         batchGroups: {},
         storyGroups: characterStoryGroups([character]),
+        syncDeleteAvailability: () => {},
         isR18Story,
         characterName: (item) => item.name,
       },
@@ -402,6 +568,67 @@ test('批量下载:四种分类,仅 R18 是剧情子项,剧情与仅 R18 合并�
   assert.match(js, /categories\.includes\('r18'\)/u)
   assert.match(js, /taskCount: \(picks\) => batchPayloads\(picks\)\.length/u)
   assert.match(js, /剧情与仅 R18.*一个任务/u)
+})
+
+test('批量下载:每次打开重建角色行并移除旧弹层', () => {
+  const created = []
+  const roots = new Set()
+  const calls = []
+  const context = {
+    isLocal: true,
+    ready: true,
+    archive: { characters: [{ id: '1', name: 'Alice' }] },
+    batchDialog: null,
+    batchGroups: { '1': { sprites: [], voice: [] } },
+    storyGroups: { '1': { story: [], r18: [] } },
+    BATCH_CATEGORIES: [{ id: 'story' }, { id: 'r18' }],
+    characterName: (character) => character.name,
+    batchPayloads: () => [],
+    submitBatch: () => {},
+    showToast: () => {},
+    createBatchDownload: (options) => {
+      const root = {}
+      roots.add(root)
+      const instance = {
+        close: (restoreFocus) => calls.push(['close', root, restoreFocus]),
+        destroy: () => {
+          calls.push(['destroy', root])
+          roots.delete(root)
+        },
+        open: () => calls.push(['open', root]),
+      }
+      const rows = options.characters.map((character) => ({
+        character,
+        disabled: Object.fromEntries(options.categories.map(({ id }) => [
+          id,
+          !options.available(character, id),
+        ])),
+      }))
+      created.push({ options, root, instance, rows })
+      return instance
+    },
+  }
+  const { openBatch } = extractLocalFunctions(['openBatch'], context)
+
+  openBatch()
+  const first = created[0]
+  assert.deepEqual(first.rows[0].disabled, { story: true, r18: true })
+  assert.equal(first.options.characters[0].meta, '本代没有可下载素材')
+
+  context.storyGroups = { '1': { story: ['hmn_1'], r18: ['hmr_1'] } }
+  openBatch()
+
+  const second = created[1]
+  assert.equal(calls[1][0], 'close')
+  assert.equal(calls[1][2], true)
+  assert.equal(calls[2][0], 'destroy')
+  assert.equal(first.root === second.root, false)
+  assert.equal(roots.size, 1)
+  assert.deepEqual(second.rows[0].disabled, { story: false, r18: false })
+  assert.equal(second.options.characters[0].meta, '剧情 2 · 仅 R18 1')
+  assert.deepEqual(calls.filter(([action]) => action === 'open').map(([, root]) => root), [first.root, second.root])
+  assert.match(batchDownload, /input\.disabled = !usable/u)
+  assert.match(batchDownload, /destroy:\s*\(\)\s*=>\s*\{[\s\S]*?root\.remove\(\)/u)
 })
 
 test('页面:图片有替代文本与尺寸,舞台与控件有可读标签', () => {

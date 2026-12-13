@@ -424,20 +424,21 @@ test('场景:charamove 的 EaseOut/Linear 是相对位移,Set 与 Target 是绝�
   const { scene } = harness()
   const record = actor(scene)
 
+  // 原始舞台坐标按 1920/3072 换算到设计稿：400 -> 250，相对步进同样换算。
   await run(scene, 'charamove', ['chara_1', 'Set', 'X', '400', '0'])
-  assert.equal(record.x, 400)
+  assert.equal(record.x, 250)
 
   await run(scene, 'charamove', ['chara_1', 'EaseOut', 'X', '-20', '0.8'])
-  assert.equal(record.x, 380)
+  assert.equal(record.x, 237.5)
 
   await run(scene, 'charamove', ['chara_1', 'Linear', 'Y', '-100', '0.5'])
-  assert.equal(record.y, -50)
+  assert.equal(record.y, -12.5)
 
   await run(scene, 'charamove', ['chara_1', 'LinearTarget', 'X', '0', '0.5'])
   assert.equal(record.x, 0)
 
   await run(scene, 'charamove', ['chara_1', 'EaseOutTarget', 'X', '-300', '0.3'])
-  assert.equal(record.x, -300)
+  assert.equal(record.x, -187.5)
 })
 
 test('场景:分层立绘按 1920/3072 换算到设计稿', async () => {
@@ -470,16 +471,28 @@ test('场景:charaMask 按窗口裁图层而不是 0 尺寸的 body', async () =
   })
 
   await run(scene, 'charamask', ['chara_1', '450', '0'])
-  // 左右两量是锚点两侧的可见范围(乘 0.625 后为 281.25 与 0):
-  // 图层 [-300, 300] 左侧超出 18.75,右侧整段 300 都在窗口外。
-  assert.match(layerEl.style.clipPath, /inset\(0 calc\(300 \* var\(--dotabyss-unit\)\) 0 calc\(18\.75 \* var\(--dotabyss-unit\)\)\)/u)
+  // 左右两量是锚点两侧的可见范围(乘 0.625 后左限 281.25),0 表示该侧不限:
+  // 图层 [-300, 300] 只有左侧超出 18.75,右侧整段保留。
+  assert.match(layerEl.style.clipPath, /inset\(0 calc\(0 \* var\(--dotabyss-unit\)\) 0 calc\(18\.75 \* var\(--dotabyss-unit\)\)\)/u)
   assert.equal(record.body.style.clipPath, undefined)
+
+  await run(scene, 'charamask', ['chara_1', '0', '450'])
+  assert.match(layerEl.style.clipPath, /inset\(0 calc\(18\.75 \* var\(--dotabyss-unit\)\) 0 calc\(0 \* var\(--dotabyss-unit\)\)\)/u)
 
   await run(scene, 'charamask', ['chara_1', '1536', '1536'])
   assert.equal(layerEl.style.clipPath, '')
 
+  // 0,0 是全开重置,不能当成窗口宽 0 全关。
+  await run(scene, 'charamask', ['chara_1', '450', '1536'])
+  assert.notEqual(layerEl.style.clipPath, '')
   await run(scene, 'charamask', ['chara_1', '0', '0'])
-  assert.match(layerEl.style.clipPath, /inset\(0 calc\(300 \* var\(--dotabyss-unit\)\) 0 calc\(300 \* var\(--dotabyss-unit\)\)\)/u)
+  assert.equal(layerEl.style.clipPath, '')
+
+  // 离场后重新登台时遮罩复位:隐藏清除旧窗口,重登为全开重叠站位。
+  await run(scene, 'charamask', ['chara_1', '450', '0'])
+  assert.notEqual(layerEl.style.clipPath, '')
+  await run(scene, 'charahide', ['chara_1', '0'])
+  assert.equal(layerEl.style.clipPath, '')
 })
 
 test('场景:charaload 挂载 Spine,reset 与 objectdelete 都销毁 viewer', async () => {

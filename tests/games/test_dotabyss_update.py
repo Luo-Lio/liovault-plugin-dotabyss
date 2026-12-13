@@ -138,6 +138,10 @@ VOICE_NEW = (
     "Assets/Project/LazyAssets/General/Sound/Cri/WebGL/workunit_outgame_voice/"
     "charavoice/outv_999999000.acb"
 )
+VOICE_STORY_WEBGL = (
+    "Assets/Project/LazyAssets/General/Sound/Cri/WebGL/workunit_novel_voice/"
+    "chara/chara_111801000/hmn_11180100001.acb"
+)
 SPINE_PREFAB = (
     "Assets/Project/LazyAssets/General/Novel/Spine/Chara/Unit300101000/"
     "Prefabs/Chara300101000.prefab"
@@ -522,12 +526,17 @@ def test_refresh_download_manifest_check_mode_does_not_write(tmp_path, monkeypat
     )
     before = index_path.read_bytes()
     public_path = tmp_path / "public.bin"
-    public_path.write_bytes(_catalog_with_keys([VOICE_WEBGL, VOICE_NEW]))
+    public_path.write_bytes(
+        _catalog_with_keys([VOICE_WEBGL, VOICE_NEW, VOICE_STORY_WEBGL])
+    )
     monkeypatch.setattr(
         update_module,
         "fetch_public_catalog",
         lambda *args, **kwargs: (public_path, _version()),
     )
+    assert update_module.installed_catalog_path(
+        index_path, catalog_dir=catalog_dir, cache_dir=tmp_path / "cache"
+    ) == catalog_dir / "base.bin"
 
     conclusion, doc, candidate = refresh_download_manifest(
         CDN,
@@ -539,8 +548,20 @@ def test_refresh_download_manifest_check_mode_does_not_write(tmp_path, monkeypat
     )
 
     assert conclusion.startswith("1 → 13814")
-    assert doc["supplement_catalog_file"] == "public.bin"
+    assert doc["catalog_file"] == "public.bin"
+    assert doc["source_cdn"] == PUBLIC_BASE
+    assert doc["supplement_catalog_file"] == ""
+    assert doc["supplement_cdn"] == ""
     assert candidate.source == "official"
+    story_voice = next(
+        entry for entry in doc["entries"] if entry["key"] == VOICE_STORY_WEBGL
+    )
+    assert story_voice["bundle_refs"][0]["url"].startswith(PUBLIC_BASE)
+    assert all(
+        "/PC/" not in ref["url"]
+        for entry in doc["entries"]
+        for ref in entry["bundle_refs"]
+    )
     assert index_path.read_bytes() == before
 
 
@@ -648,7 +669,9 @@ def test_refresh_download_manifest_rebuilds_same_version_projection(tmp_path, mo
         encoding="utf-8",
     )
     public_path = tmp_path / "public.bin"
-    public_path.write_bytes(_catalog_with_keys([VOICE_WEBGL, VOICE_NEW]))
+    public_path.write_bytes(
+        _catalog_with_keys([VOICE_WEBGL, VOICE_NEW, VOICE_STORY_WEBGL])
+    )
     monkeypatch.setattr(
         update_module,
         "fetch_public_catalog",
@@ -662,7 +685,17 @@ def test_refresh_download_manifest_rebuilds_same_version_projection(tmp_path, mo
     assert conclusion.startswith("清单已重建")
     written = json.loads(index_path.read_text(encoding="utf-8"))
     assert written["rules_version"] == MANIFEST_RULES_VERSION
-    assert {entry["key"] for entry in written["entries"]} == {VOICE_PC, VOICE_NEW}
+    assert written["catalog_file"] == "public.bin"
+    assert written["source_cdn"] == PUBLIC_BASE
+    assert written["supplement_catalog_file"] == ""
+    assert written["supplement_cdn"] == ""
+    assert {entry["key"] for entry in written["entries"]} == {
+        VOICE_WEBGL, VOICE_NEW, VOICE_STORY_WEBGL,
+    }
+    story_voice = next(
+        entry for entry in written["entries"] if entry["key"] == VOICE_STORY_WEBGL
+    )
+    assert story_voice["bundle_refs"][0]["url"].startswith(PUBLIC_BASE)
     assert doc["entries"] == written["entries"]
 
     again, _doc, _candidate = refresh_download_manifest(
@@ -1008,6 +1041,19 @@ def test_build_derived_without_master_data_updates_roster_from_official_catalog(
         }, ensure_ascii=False),
         encoding="utf-8",
     )
+    (derived / "voices").mkdir()
+    (derived / "voices" / "100401000.json").write_text(
+        json.dumps({
+            **old_identity,
+            "format": "dotabyss.character-voice",
+            "version": 1,
+            "character_id": "character-12",
+            "name": "旧角色名",
+            "art_id": "100401000",
+            "cues": [{"code": "touch_voice_01", "path": "assets/voice/touch.m4a"}],
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(
         layout_module, "active_game_root", lambda *args, **kwargs: game_root
     )
@@ -1022,8 +1068,12 @@ def test_build_derived_without_master_data_updates_roster_from_official_catalog(
         "Common_CharaIcon_M_109999000G.png"
     )
     stand_new = "Assets/Project/Project.Ingame.UnitResourceAsset/Resources/109999000G.asset"
+    voice_new = (
+        "Assets/Project/LazyAssets/General/Sound/Cri/WebGL/"
+        "workunit_outgame_voice/charavoice/outv_109999000.acb"
+    )
 
-    def entry(key, kind, path):
+    def entry(key, kind, path, role="texture"):
         output = game_root / path
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(b"image")
@@ -1032,7 +1082,7 @@ def test_build_derived_without_master_data_updates_roster_from_official_catalog(
             "kind": kind,
             "complete": True,
             "closure_issues": [],
-            "files": [{"role": "texture", "path": path, "bytes": 5}],
+            "files": [{"role": role, "path": path, "bytes": 5}],
         }
 
     index = SimpleNamespace(
@@ -1045,10 +1095,14 @@ def test_build_derived_without_master_data_updates_roster_from_official_catalog(
             entry(stand_x, "other", "assets/stand-x.png"),
             entry(icon_new, "icon", "assets/icon-new-g.png"),
             entry(stand_new, "other", "assets/stand-new-g.png"),
+            entry(voice_new, "voice", "assets/voice/new.m4a", "audio"),
         ],
     )
 
-    module = DotabyssModule(parse_catalog(_catalog_with_keys([icon_x, stand_x, icon_new, stand_new])), source_mode="official_cdn")
+    module = DotabyssModule(
+        parse_catalog(_catalog_with_keys([icon_x, stand_x, icon_new, stand_new, voice_new])),
+        source_mode="official_cdn",
+    )
     payloads = module.build_derived(index, game_root)
 
     catalog = json.loads(payloads["catalog.json"])
@@ -1064,6 +1118,12 @@ def test_build_derived_without_master_data_updates_roster_from_official_catalog(
     assert catalog["live2d"] == previous_catalog["live2d"]
 
     named_character = next(row for row in catalog["roster"] if row["id"] == "character-12")
+    assert named_character["voice"] == {
+        "path": "voices/100401000.json", "count": 1,
+    }
+    reused_voice = json.loads(payloads["voices/100401000.json"])
+    assert reused_voice["name"] == "シャオレイ"
+    assert reused_voice["generation"] == "g0002"
     assert named_character["name"] == "シャオレイ"
     base_skin = named_character["skins"][0]
     assert base_skin["variants"]["G"]["image"] == "assets/old-g.png"
@@ -1072,6 +1132,12 @@ def test_build_derived_without_master_data_updates_roster_from_official_catalog(
 
     catalog_only = next(row for row in catalog["roster"] if row["id"] == "109999000")
     assert catalog_only["name"] == "ナディア"
+    assert catalog_only["voice"] == {
+        "path": "voices/109999000.json", "count": 1,
+    }
+    generated_voice = json.loads(payloads["voices/109999000.json"])
+    assert generated_voice["name"] == "ナディア"
+    assert generated_voice["cues"][0]["code"] == "new"
     assert catalog_only["skins"][0]["variants"]["G"]["image"] == "assets/stand-new-g.png"
     assert catalog_only["skins"][0]["variants"]["G"]["icon"] == "assets/icon-new-g.png"
 

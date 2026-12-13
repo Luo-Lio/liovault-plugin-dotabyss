@@ -793,6 +793,50 @@ def test_prune_unbacked_voice_uses_files_on_disk(tmp_path):
     assert catalog["roster"][3]["voice"] == {"path": "voices/4.json", "count": 1}
 
 
+def test_backfill_roster_voice_from_payloads_uses_existing_documents(tmp_path):
+    """合并后名册为空时，已有语音文档且音频落盘才回填，缺音频不虚报。"""
+    from games.dotabyss.module import _backfill_roster_voice_from_payloads
+
+    root = tmp_path / "dotabyss"
+    present = root / "assets" / "voice" / "a" / "one.m4a"
+    present.parent.mkdir(parents=True)
+    present.write_bytes(b"audio")
+
+    def doc(*paths):
+        return json.dumps({
+            "cues": [
+                {"code": f"cue{index}", "path": path}
+                for index, path in enumerate(paths)
+            ],
+        }).encode("utf-8")
+
+    payloads = {
+        "catalog.json": json.dumps({
+            "roster": [
+                {"id": "111801000", "art_id": "111801000", "voice": None},
+                {"id": "111901000", "art_id": "111901000", "voice": None},
+                {"id": "1100001", "art_id": "100401000",
+                 "voice": {"path": "voices/1100001.json", "count": 35}},
+            ],
+        }).encode("utf-8"),
+        "voices/111801000.json": doc(
+            "assets/voice/a/one.m4a", "assets/voice/a/two.m4a"
+        ),
+        "voices/111901000.json": doc("assets/voice/b/missing.m4a"),
+    }
+
+    backfilled = _backfill_roster_voice_from_payloads(payloads, root)
+    catalog = json.loads(backfilled["catalog.json"])
+
+    assert catalog["roster"][0]["voice"] == {
+        "path": "voices/111801000.json", "count": 1,
+    }
+    assert catalog["roster"][1]["voice"] is None
+    assert catalog["roster"][2]["voice"] == {
+        "path": "voices/1100001.json", "count": 35,
+    }
+
+
 def test_unit_story_metadata_falls_back_to_first_segment():
     """酒馆单元键取中段时，主数据只有首段也要沿用其标题与角色。"""
     from games.dotabyss.masterdata import StoryMeta
@@ -3379,3 +3423,126 @@ def test_dedupe_roster_drops_masterdata_row_covered_by_official_family():
     ]
     result = _dedupe_roster_by_official_family(roster)
     assert [row["id"] for row in result] == ["111801000", "111801001", "1100001"]
+
+
+def test_plan_delete_uses_existing_roster_base_for_character_family(tmp_path):
+    """角色删除只按 roster 里真实存在的 ...000 根归并家族成员。"""
+    from games.dotabyss.module import _plan_delete
+
+    roster = [
+        {
+            "id": "111801000", "art_id": "111801000",
+            "skins": [{"art_id": "111801000"}, {"art_id": "111801001"}],
+        },
+        {"id": "111801001", "art_id": "111801001", "skins": [{"art_id": "111801001"}]},
+        {"id": "116501001", "art_id": "116501001", "skins": [{"art_id": "116501001"}]},
+        {"id": "116501002", "art_id": "116501002", "skins": [{"art_id": "116501002"}]},
+    ]
+    story_keys = ["hmn_11180100001", "hmn_11180100101", "hmn_11650100101", "hmn_11650100201"]
+    entries = [
+        {"key": "CharaStand111801000G.prefab", "kind": "charastand"},
+        {"key": "CharaStand111801001G.prefab", "kind": "charastand"},
+        {"key": "CharaStand116501001G.prefab", "kind": "charastand"},
+        {"key": "CharaStand116501002G.prefab", "kind": "charastand"},
+        *({"key": key, "kind": "story", "group": key} for key in story_keys),
+    ]
+    index = GenerationIndex(
+        1, "dotabyss", "g0001", SourceRef("v1", "catalog"),
+        [IndexEntry.from_dict({
+            "key": item["key"], "kind": item["kind"], "group": item.get("group", "g"),
+            "tags": [], "files": [], "source_bundles": [], "depends_on": [],
+            "complete": False, "ext": {},
+        }) for item in entries],
+    )
+    catalog = {
+        "roster": roster,
+        "characters": [],
+        "stories": [
+            {"key": key, "character_id": key.split("_")[1][:-2]}
+            for key in story_keys
+        ],
+    }
+
+    plan = _plan_delete(["111801000"], [], index, catalog, None, generation_root=tmp_path)
+
+    assert "CharaStand111801000G.prefab" in plan["keys"]
+    assert "CharaStand111801001G.prefab" in plan["keys"]
+    assert "CharaStand116501001G.prefab" not in plan["keys"]
+    assert "CharaStand116501002G.prefab" not in plan["keys"]
+    assert "hmn_11180100001" in plan["story_keys"]
+    assert "hmn_11180100101" in plan["story_keys"]
+    assert "hmn_11650100101" not in plan["story_keys"]
+
+
+def test_plan_delete_story_removes_tavern_episode_segments_and_their_groups(tmp_path):
+    """酒馆单集按中段选择时删除三段脚本及各自语音组，不碰相邻单集。"""
+    from games.dotabyss.module import _plan_delete
+
+    selected = "hmr_11650100112"
+    segments = ["hmr_11650100111", selected, "hmr_11650100113"]
+    adjacent = "hmr_11650100121"
+    selected_normal = "hmn_11650100101"
+    prefix_similar = "hmn_116501001010"
+    entries = [
+        {"key": key, "kind": "story", "group": key}
+        for key in [*segments, adjacent, selected_normal, prefix_similar]
+    ]
+    entries.extend(
+        {"key": f"voice-{index}", "kind": "voice", "group": key}
+        for index, key in enumerate(segments)
+    )
+    entries.extend(
+        {"key": f"bgv-{index}", "kind": "bgv", "group": f"{key}_bgv"}
+        for index, key in enumerate(segments)
+    )
+    index = GenerationIndex(
+        1, "dotabyss", "g0001", SourceRef("v1", "catalog"),
+        [IndexEntry.from_dict({
+            "key": item["key"], "kind": item["kind"], "group": item["group"],
+            "tags": [], "files": [], "source_bundles": [], "depends_on": [],
+            "complete": False, "ext": {},
+        }) for item in entries],
+    )
+    catalog = {
+        "roster": [],
+        "characters": [],
+        "stories": [{"key": key} for key in [*segments, adjacent, selected_normal, prefix_similar]],
+    }
+
+    plan = _plan_delete(
+        [], [selected, selected_normal], index, catalog, None, generation_root=tmp_path
+    )
+
+    assert set(segments).issubset(plan["story_keys"])
+    assert adjacent not in plan["story_keys"]
+    assert selected_normal in plan["story_keys"]
+    assert prefix_similar not in plan["story_keys"]
+    assert {f"voice-{index}" for index in range(3)}.issubset(plan["keys"])
+    assert {f"bgv-{index}" for index in range(3)}.issubset(plan["keys"])
+    assert adjacent not in plan["keys"]
+    assert prefix_similar not in plan["keys"]
+
+    from games.dotabyss.module import _filter_delete_artifacts, _filter_delete_overlay
+
+    filtered = _filter_delete_artifacts({
+        "catalog.json": json.dumps(catalog).encode("utf-8"),
+        **{f"stories/{key}.json": b"{}" for key in [*segments, adjacent, selected_normal, prefix_similar]},
+    }, plan)
+    filtered_catalog = json.loads(filtered["catalog.json"])
+    assert [row["key"] for row in filtered_catalog["stories"]] == [adjacent, prefix_similar]
+    assert f"stories/{adjacent}.json" in filtered
+    assert f"stories/{prefix_similar}.json" in filtered
+    assert not any(f"stories/{key}.json" in filtered for key in [*segments, selected_normal])
+
+    overlay = _filter_delete_overlay({
+        "schema": 1,
+        "game": "dotabyss",
+        "generation": "g0001",
+        "entries": [{"key": key} for key in [*plan["keys"], adjacent, prefix_similar]],
+        "catalog": {"stories": catalog["stories"], "roster": [], "characters": []},
+    }, plan)
+    assert overlay is not None
+    assert {row["key"] for row in overlay["entries"]} == {adjacent, prefix_similar}
+    assert {row["key"] for row in overlay["catalog"]["stories"]} == {
+        adjacent, prefix_similar,
+    }

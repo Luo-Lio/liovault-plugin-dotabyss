@@ -773,6 +773,18 @@ html.is-theming * { transition-duration: var(--pa-t-theme); }
   background: transparent; text-align: left; cursor: pointer;
   box-shadow: inset 3px 0 0 transparent;
 }
+.pa-ep-row { display: grid; grid-template-columns: minmax(0, 1fr) 28px; align-items: stretch; gap: 3px; min-width: 0; margin: 3px 0; }
+.pa-ep-row[data-has-delete="false"] { grid-template-columns: minmax(0, 1fr); }
+.pa-ep-row > .pa-ep { width: 100%; min-width: 0; margin: 0; }
+.pa-ep-delete {
+  display: grid; place-items: center; align-self: center;
+  width: 27px; height: 27px; padding: 0; border: 1px solid transparent; border-radius: 7px;
+  background: transparent; color: var(--pa-ink-3); cursor: pointer; touch-action: manipulation;
+}
+.pa-ep-delete svg { width: 15px; height: 15px; }
+.pa-ep-delete:hover { border-color: color-mix(in srgb, var(--pa-danger) 38%, var(--pa-line)); background: color-mix(in srgb, var(--pa-danger) 8%, var(--pa-panel)); color: var(--pa-danger); }
+.pa-ep-delete:focus-visible { outline: 2px solid var(--pa-danger); outline-offset: 1px; }
+.pa-ep-delete[hidden] { display: none; }
 .pa-ep:hover { background: var(--pa-panel-2); }
 .pa-ep.is-active {
   background: color-mix(in srgb, var(--pa-magenta) 8%, var(--pa-panel));
@@ -1055,6 +1067,17 @@ html.is-theming * { transition-duration: var(--pa-t-theme); }
 .pa-dl-btn:disabled { opacity: .38; cursor: not-allowed; }
 .pa-dl-btn:disabled:hover { background: transparent; color: var(--pa-ink-2); }
 .pa-dl-caret { width: 12px; height: 12px; }
+.pa-delete-character {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 38px; max-width: 140px; padding: 5px 11px;
+  border: 1px solid color-mix(in srgb, var(--pa-danger) 38%, var(--pa-line)); border-radius: 9px;
+  background: color-mix(in srgb, var(--pa-danger) 6%, var(--pa-panel));
+  color: var(--pa-danger); font-size: 11.5px; font-weight: 600; line-height: 1.3;
+  text-align: center; overflow-wrap: anywhere; cursor: pointer; touch-action: manipulation;
+}
+.pa-delete-character:hover { border-color: var(--pa-danger); background: color-mix(in srgb, var(--pa-danger) 12%, var(--pa-panel)); }
+.pa-delete-character:focus-visible { outline: 2px solid var(--pa-danger); outline-offset: 2px; }
+.pa-delete-character[hidden] { display: none; }
 .pa-dl-menu {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 20;
   min-width: 148px; padding: 5px; border-radius: 12px;
@@ -1506,6 +1529,16 @@ html.is-theming * { transition-duration: var(--pa-t-theme); }
 .pa-filter-group { display: grid; gap: 7px; margin-bottom: 16px; }
 .pa-filter-group h3 { margin: 0; font-family: var(--pa-mono); font-size: 9px; letter-spacing: .16em; color: var(--pa-ink-3); text-transform: uppercase; }
 .pa-filter-options { display: flex; flex-wrap: wrap; gap: 7px; }
+.pa-delete-sheet { max-height: min(70dvh, 420px); }
+.pa-delete-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px; }
+.pa-delete-copy { max-width: 62ch; margin: 0; color: var(--pa-ink-2); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.pa-btn-danger {
+  min-height: 40px; padding-inline: 16px; border: 1px solid color-mix(in srgb, var(--pa-danger) 54%, var(--pa-line));
+  background: color-mix(in srgb, var(--pa-danger) 12%, var(--pa-panel)); color: var(--pa-danger);
+  font-size: 13px; font-weight: 650; cursor: pointer;
+}
+.pa-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--pa-danger) 19%, var(--pa-panel)); border-color: var(--pa-danger); }
+.pa-btn-danger:disabled { opacity: .58; cursor: wait; }
 
 /* ============ download tasks ============ */
 .pa-task-sheet {
