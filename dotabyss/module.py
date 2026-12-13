@@ -895,6 +895,9 @@ class DotabyssModule:
                 opener=opener,
                 expected_sha256=expected or None,
                 catalog_version=self.source_asset_version,
+                # DOTABYSS 官方会在同名 bundle 下替换内容(实测 spine 骨架包):
+                # 哈希不符但连续两次字节一致时接受,实测值由采集回写清单。
+                accept_republished=True,
             )
             _validate_unityfs(raw, name)
             return raw
@@ -1098,6 +1101,7 @@ class DotabyssModule:
                     if supplemented.supplemented:
                         master = supplemented
                         metadata_source = "official_script"
+        identity = _generation_identity(index, self.source_mode)
         if master is None:
             if previous is None:
                 try:
@@ -1114,11 +1118,18 @@ class DotabyssModule:
                     catalog_doc = json.loads(payloads["catalog.json"].decode("utf-8"))
                     if isinstance(catalog_doc, dict):
                         previous_roster = catalog_doc.get("roster")
+                        # 新下载的立绘要重新生成分层场景;上一代派生目录里没有它们,
+                        # 官方目录分支又会在下面直接返回,不补就会永远只有图标。
+                        portrait_payloads, portrait_scenes = _portrait_scenes(
+                            index_entries, root, identity
+                        )
+                        payloads.update(portrait_payloads)
                         official_roster = _official_catalog_roster(
                             roster_entries,
                             root,
                             previous_roster,
                             allowed_arts=catalog_arts,
+                            portrait_scenes=portrait_scenes,
                         )
                         _attach_voice_groups(
                             official_roster,
@@ -1148,7 +1159,6 @@ class DotabyssModule:
                 metadata_source = (
                     "official_script" if master.stories() else "official_catalog"
                 )
-        identity = _generation_identity(index, self.source_mode)
         entries_by_key = {
             str(_value(entry, "key", "")): entry for entry in index_entries
         }
@@ -4317,13 +4327,15 @@ def _official_catalog_roster(
     previous_roster: Any,
     *,
     allowed_arts: set[str] | None = None,
+    portrait_scenes: Mapping[str, str] | None = None,
 ) -> list[Any]:
     """从官方 catalog 索引补充角色目录，并复用上一代角色身份与名字。
 
     官方目录没有角色名。这里用 UnitResourceAsset、CharaStand 与 CharaIcon
     地址里的 art id 和 G/X 变体匹配上一代 roster；找不到匹配时为 art id
     单独建条目，不猜名字。``allowed_arts`` 用于只收录官方 UnitResourceAsset
-    声明的角色，避免把商店图标或其他同名贴图误当成角色。
+    声明的角色，避免把商店图标或其他同名贴图误当成角色。``portrait_scenes``
+    是已生成的分层场景路径表，按立绘预制体键关联，让新下载的立绘也能切换表情。
     """
     roster = copy.deepcopy(previous_roster) if isinstance(previous_roster, list) else []
     # 同一条目既在代际索引、又在官方 catalog 键表里出现时，保留先到的索引
@@ -4333,6 +4345,7 @@ def _official_catalog_roster(
         key = str(_value(entry, "key", ""))
         if key:
             by_key.setdefault(key, entry)
+    stands = _stand_entries(entries, root)
     keys_by_pair = _catalog_art_assets(entries)
     if allowed_arts is not None:
         keys_by_pair = {
@@ -4354,17 +4367,26 @@ def _official_catalog_roster(
 
     def variant_data(pair: tuple[str, str]) -> dict[str, Any]:
         stand_key, image = asset(pair, "stand")
-        prefab = stand_key is not None
         if stand_key is None:
             stand_key, image = asset(pair, "unit")
-            prefab = stand_key is not None
+        # 官方 catalog 只登记地址;实际下载过的立绘以代际索引为准,这样纹理与
+        # 分层场景才能关联到同一个变体。
+        stand_entry = stands.get(pair)
+        if stand_entry is not None:
+            entry_key = str(_value(stand_entry, "key", ""))
+            entry_image = _material_path(
+                entries, root, entry_key, frozenset({"texture"}), by_key
+            )
+            if entry_image is not None:
+                stand_key, image = entry_key, entry_image
         icon_key, icon = asset(pair, "icon")
+        scene = (portrait_scenes or {}).get(stand_key) if stand_key else None
         return {
             "art_id": pair[0] + pair[1],
             "key": stand_key or icon_key,
-            "prefab": prefab,
+            "prefab": stand_key is not None,
             "image": image,
-            "scene": None,
+            "scene": scene,
             "icon": icon,
         }
 

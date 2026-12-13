@@ -22,6 +22,7 @@ from games.dotabyss.public_version import (
 )
 from games.dotabyss.update import (
     CatalogCandidate,
+    _candidate,
     fetch_public_catalog,
     latest_catalog,
     new_asset_keys,
@@ -278,6 +279,79 @@ def test_fetch_public_catalog_offline_reads_cache_without_network(tmp_path):
             tmp_path / "missing", version=version, opener=offline, refresh=False
         )
     assert offline.calls == []
+
+
+def test_catalog_parse_cache_reuses_same_file(tmp_path, monkeypatch):
+    """fetch 校验与候选读取共享同一路径的解析结果。"""
+    from games.dotabyss import update as update_module
+
+    raw = _catalog_with_keys([VOICE_NEW])
+    version = _version()
+    opener = _Opener({version.hash_url: b"0" * 32, version.catalog_url: raw})
+    original_parse = update_module.parse_catalog
+    calls = 0
+
+    def counting_parse(raw):
+        nonlocal calls
+        calls += 1
+        return original_parse(raw)
+
+    monkeypatch.setattr(update_module, "parse_catalog", counting_parse)
+
+    catalog_path, _ = fetch_public_catalog(tmp_path, version=version, opener=opener)
+    _candidate(catalog_path, "official")
+    fetch_public_catalog(tmp_path, version=version, opener=opener)
+
+    assert calls == 1
+
+
+def test_catalog_parse_cache_reparses_when_file_changes(tmp_path, monkeypatch):
+    """文件版本变化后不复用旧的解析结果。"""
+    from games.dotabyss import update as update_module
+
+    catalog_path = tmp_path / "catalog.bin"
+    catalog_path.write_bytes(_catalog_with_keys([VOICE_NEW]))
+    original_parse = update_module.parse_catalog
+    calls = 0
+
+    def counting_parse(raw):
+        nonlocal calls
+        calls += 1
+        return original_parse(raw)
+
+    monkeypatch.setattr(update_module, "parse_catalog", counting_parse)
+
+    _candidate(catalog_path, "installed")
+    catalog_path.write_bytes(_catalog_with_keys([VOICE_NEW, VOICE_PC]))
+    _candidate(catalog_path, "installed")
+
+    assert calls == 2
+
+
+def test_catalog_parse_cache_evicts_oldest_entry(tmp_path, monkeypatch):
+    """解析缓存超过上限时按插入顺序淘汰最早条目。"""
+    from games.dotabyss import update as update_module
+
+    original_parse = update_module.parse_catalog
+    calls = 0
+
+    def counting_parse(raw):
+        nonlocal calls
+        calls += 1
+        return original_parse(raw)
+
+    monkeypatch.setattr(update_module, "parse_catalog", counting_parse)
+
+    paths = []
+    for index in range(5):
+        path = tmp_path / f"catalog-{index}.bin"
+        path.write_bytes(_catalog_with_keys([f"Assets/unique-{index}.asset"]))
+        paths.append(path)
+        _candidate(path, "installed")
+
+    _candidate(paths[0], "installed")
+
+    assert calls == 6
 
 
 def test_latest_catalog_returns_installed_when_public_adds_nothing(tmp_path, monkeypatch):

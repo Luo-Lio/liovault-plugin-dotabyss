@@ -13,9 +13,12 @@ PC 客户端的内容更新走登录后的签名地址，公开 CDN 的固定目
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import json
+import os
 import re
+from threading import RLock
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -49,6 +52,54 @@ SPINE_PREFAB_RE = re.compile(
     r"/novel/spine/chara/unit[0-9]+[a-z]?/prefabs/chara[0-9]+[a-z]?\.prefab$",
     re.IGNORECASE,
 )
+
+# 解析后的 catalog 只在本进程内复用；文件版本由路径、mtime 和大小共同标识。
+_CATALOG_CACHE_LIMIT = 4
+_CATALOG_PARSE_CACHE: OrderedDict[
+    tuple[str, int, int], tuple[bytes, Catalog]
+] = OrderedDict()
+_CATALOG_PARSE_CACHE_LOCK = RLock()
+
+
+def _catalog_cache_key(path: Path, stat_result: os.stat_result) -> tuple[str, int, int]:
+    """根据规范化路径和文件版本生成解析缓存键。"""
+    normalized_path = os.path.normcase(str(path.resolve()))
+    return normalized_path, stat_result.st_mtime_ns, stat_result.st_size
+
+
+def _store_catalog_cache(
+    key: tuple[str, int, int], raw: bytes, catalog: Catalog
+) -> None:
+    """写入有界的 catalog 解析缓存；调用方必须已持有缓存锁。"""
+    _CATALOG_PARSE_CACHE[key] = (raw, catalog)
+    while len(_CATALOG_PARSE_CACHE) > _CATALOG_CACHE_LIMIT:
+        _CATALOG_PARSE_CACHE.popitem(last=False)
+
+
+def _cache_catalog_file(path: Path, raw: bytes, catalog: Catalog) -> None:
+    """按当前文件版本缓存已写入磁盘的 catalog，无法 stat 时忽略缓存。"""
+    try:
+        stat_result = path.stat()
+        key = _catalog_cache_key(path, stat_result)
+    except OSError:
+        return
+    with _CATALOG_PARSE_CACHE_LOCK:
+        _store_catalog_cache(key, raw, catalog)
+
+
+def _read_cached_catalog(path: str | Path) -> tuple[bytes, Catalog]:
+    """读取 catalog，并按文件版本复用解析结果。"""
+    catalog_path = Path(path)
+    with _CATALOG_PARSE_CACHE_LOCK:
+        stat_result = catalog_path.stat()
+        key = _catalog_cache_key(catalog_path, stat_result)
+        cached = _CATALOG_PARSE_CACHE.get(key)
+        if cached is not None:
+            return cached
+        raw = catalog_path.read_bytes()
+        catalog = parse_catalog(raw)
+        _store_catalog_cache(key, raw, catalog)
+        return raw, catalog
 
 
 @dataclass(frozen=True)
@@ -170,7 +221,7 @@ def fetch_public_catalog(
         if not target.is_file():
             raise FileNotFoundError("DOTABYSS 公开 catalog 缓存不存在")
         try:
-            parse_catalog(target.read_bytes())
+            _read_cached_catalog(target)
         except (OSError, ValueError, TypeError) as exc:
             raise FileNotFoundError("DOTABYSS 公开 catalog 缓存无效") from exc
         return target, version
@@ -183,7 +234,7 @@ def fetch_public_catalog(
     if target.is_file() and marker.is_file():
         try:
             if marker.read_text(encoding="ascii").strip() == declared:
-                parse_catalog(target.read_bytes())
+                _read_cached_catalog(target)
                 return target, version
         except (OSError, ValueError, TypeError):
             pass
@@ -192,12 +243,13 @@ def fetch_public_catalog(
 
     raw = _request(version.catalog_url, active, "catalog", timeout=timeout)
     try:
-        parse_catalog(raw)
+        catalog = parse_catalog(raw)
     except ValueError as exc:
         raise RuntimeError(f"官方 catalog 解析失败：{exc}") from exc
     temporary = target.with_name(target.name + ".part")
     temporary.write_bytes(raw)
     temporary.replace(target)
+    _cache_catalog_file(target, raw, catalog)
     marker_temporary = marker.with_name(marker.name + ".part")
     marker_temporary.write_text(declared + "\n", encoding="ascii")
     marker_temporary.replace(marker)
@@ -208,14 +260,14 @@ def _candidate(
     path: Path, source: str, *, bundle_base: str = "", asset_version: str = ""
 ) -> CatalogCandidate:
     """解析一个 catalog 文件并生成候选描述。"""
-    raw = Path(path).read_bytes()
-    catalog: Catalog = parse_catalog(raw)
+    catalog_path = Path(path)
+    raw, catalog = _read_cached_catalog(catalog_path)
     keys = frozenset(catalog.key_locations)
     asset_keys = frozenset(
         key for key in keys if key.startswith("Assets/") and not key.lower().endswith(".bundle")
     )
     return CatalogCandidate(
-        path=Path(path),
+        path=catalog_path,
         source=source,
         asset_version=asset_version or _asset_version(Path(path)),
         catalog_hash=hashlib.sha256(raw).hexdigest(),

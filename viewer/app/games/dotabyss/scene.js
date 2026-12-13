@@ -18,6 +18,15 @@ import { StoryParticles } from '../../core/story-particles.js'
 
 const DESIGN_WIDTH = 1920
 const DESIGN_HEIGHT = 1080
+/**
+ * 立绘预制体单位到 1920×1080 设计稿的换算。
+ *
+ * 图层矩形与 ``charaMask`` 参数来自 3072×1728 的原始舞台坐标
+ * （``1536,1536`` 是遮罩全开），设计稿宽 1920，故为 ``1920 / 3072``。
+ * 248 份立绘的并集高度中位数 1441 乘该值约等于 900，即
+ * :data:`PORTRAIT_HEIGHT`，可作交叉印证。
+ */
+const PORTRAIT_UNIT = 1920 / 3072
 /** 单张合成立绘在舞台上的显示高度（设计单位）。 */
 const PORTRAIT_HEIGHT = 900
 /** 像素剧情的立绘略小，给像素背景留边。 */
@@ -36,6 +45,20 @@ const DOT_UNIT = 96
 /** @param {number} value - 设计单位。 @returns {string} 可直接写进样式的像素值。 */
 function px(value) {
   return `calc(${value} * var(--dotabyss-unit))`
+}
+
+/**
+ * 把立绘图层矩形从原始舞台单位换算到设计稿单位。
+ * @param {object} layer - 导出器给出的图层记录。
+ * @returns {object} 浅拷贝；x/y/width/height 为有限数字时按 {@link PORTRAIT_UNIT} 换算。
+ */
+function scalePortraitLayer(layer) {
+  const result = { ...layer }
+  for (const key of ['x', 'y', 'width', 'height']) {
+    const value = Number(layer?.[key])
+    if (Number.isFinite(value)) result[key] = value * PORTRAIT_UNIT
+  }
+  return result
 }
 
 /** @param {unknown} value - 参数。 @param {boolean} [fallback=false] - 缺省值。 @returns {boolean} 是否开启。 */
@@ -320,7 +343,8 @@ export class StoryScene {
   addPortraitLayers(actor, spec, sceneData, doc, height) {
     actor.anchors = sceneData?.anchors ?? {}
     const width = height * 0.9333
-    const layers = sceneData?.layers ?? [{
+    const layered = Array.isArray(sceneData?.layers) && sceneData.layers.length > 0
+    const layers = layered ? sceneData.layers.map(scalePortraitLayer) : [{
       file: spec.file,
       x: -width / 2,
       y: -height / 2,
@@ -416,28 +440,33 @@ export class StoryScene {
   }
 
   /**
-   * 套上 ``charaMask`` 窗口：脚本左右两量之和是可见窗宽度，窗口以角色
-   * 锚点为中心（``1536,1536`` 全开，``0,0`` 全关）。maskTime 的动画暂不做，
+   * 套上 ``charaMask`` 窗口：脚本左右两量分别是锚点左、右的可见范围
+   * （``1536,1536`` 全开，``0,0`` 全关）。maskTime 的动画暂不做，
    * 直接落到终态。
    *
    * 裁剪逐图层做：角色根与 body 都是 0×0（定位靠锚点、图层各自有矩形），
    * 把 clip-path 挂到 body 上会按 0 尺寸盒把整身裁掉。
    *
    * @param {object} actor - 角色。
-   * @param {number} left - 左量。
-   * @param {number} right - 右量。
+   * @param {number} left - 锚点左侧可见范围（原始舞台单位）。
+   * @param {number} right - 锚点右侧可见范围（原始舞台单位）。
    * @returns {void}
    */
   applyMask(actor, left, right) {
-    actor.maskLeft = left
-    actor.maskRight = right
-    actor.maskWidth = Math.max(0, left + right)
+    actor.maskLeft = number(left)
+    actor.maskRight = number(right)
+    actor.maskWidth = Math.max(0, actor.maskLeft + actor.maskRight)
     for (const layer of actor.layers) this.clipLayer(actor, layer.el, layer.x, layer.width)
     if (actor.spineBox) this.clipLayer(actor, actor.spineBox.el, actor.spineBox.x, actor.spineBox.width)
   }
 
   /**
    * 按当前窗口裁单个图层元素；窗口全开或图层没有矩形时清除裁剪。
+   *
+   * 脚本的左右两量分别是锚点左、右的可见范围，不是总宽度：``1536,400``
+   * 与 ``400,1536`` 在脚本里成对出现，语义不同。参数与图层矩形同在原始
+   * 舞台坐标系，先乘 {@link PORTRAIT_UNIT} 再与设计稿图层比较。
+   *
    * @param {object} actor - 角色。
    * @param {HTMLElement} el - 图层元素。
    * @param {unknown} x - 图层左边缘（相对锚点，设计单位）。
@@ -445,16 +474,17 @@ export class StoryScene {
    * @returns {void}
    */
   clipLayer(actor, el, x, width) {
-    const maskWidth = actor.maskWidth
+    const maskLeft = Math.max(0, Number(actor.maskLeft) || 0) * PORTRAIT_UNIT
+    const maskRight = Math.max(0, Number(actor.maskRight) || 0) * PORTRAIT_UNIT
     const leftEdge = Number(x) || 0
     const layerWidth = Number(width) || 0
-    if (!(maskWidth < 3072) || !(layerWidth > 0)) {
+    const half = DESIGN_WIDTH / 2
+    if ((maskLeft >= half && maskRight >= half) || !(layerWidth > 0)) {
       el.style.clipPath = ''
       return
     }
-    const half = maskWidth / 2
-    const left = Math.max(0, -half - leftEdge)
-    const right = Math.max(0, leftEdge + layerWidth - half)
+    const left = Math.max(0, -maskLeft - leftEdge)
+    const right = Math.max(0, leftEdge + layerWidth - maskRight)
     el.style.clipPath = `inset(0 ${px(right)} 0 ${px(left)})`
   }
 

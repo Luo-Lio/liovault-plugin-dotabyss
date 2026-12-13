@@ -3322,6 +3322,47 @@ def test_official_catalog_roster_keeps_unknown_skin_id_null(tmp_path):
     assert supplemented[0]["skins"][0]["skin_id"] is None
 
 
+def test_official_catalog_roster_links_downloaded_stand_and_scene(tmp_path):
+    """官方目录补充的立绘要关联实际纹理与分层场景,不能只剩图标。"""
+    from games.dotabyss.module import _official_catalog_roster
+
+    texture = tmp_path / "assets" / "charastand" / "stand.png"
+    texture.parent.mkdir(parents=True)
+    texture.write_bytes(b"png")
+    key = (
+        "Assets/Project/LazyAssets/R18-Only/CharaStand/Novel/Prefabs/G/"
+        "CharaStand111801001G.prefab"
+    )
+    icon = (
+        "Assets/Project/LazyAssets/R18-Only/Icon/CharaIcon/M/G/"
+        "Common_CharaIcon_M_111801001G.png"
+    )
+    entries = [
+        {
+            "key": key,
+            "kind": "charastand",
+            "group": "CharaStand111801001G",
+            "complete": True,
+            "closure_issues": [],
+            "files": [{
+                "path": "assets/charastand/stand.png",
+                "role": "texture",
+                "bytes": 3,
+                "sha256": "a" * 64,
+            }],
+        },
+        {"key": icon, "kind": "icon"},
+    ]
+
+    roster = _official_catalog_roster(
+        entries, tmp_path, [], portrait_scenes={key: "portraits/x.json"},
+    )
+
+    variant = roster[0]["skins"][0]["variants"]["G"]
+    assert variant["image"] == "assets/charastand/stand.png"
+    assert variant["scene"] == "portraits/x.json"
+
+
 def test_dedupe_roster_drops_masterdata_row_covered_by_official_family():
     """同一人物七位主数据行与九位官方家族行并存时只留官方行,无官方基行时保留主数据行。"""
     from games.dotabyss.module import _dedupe_roster_by_official_family

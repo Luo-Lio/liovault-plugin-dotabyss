@@ -440,6 +440,27 @@ test('场景:charamove 的 EaseOut/Linear 是相对位移,Set 与 Target 是绝�
   assert.equal(record.x, -300)
 })
 
+test('场景:分层立绘按 1920/3072 换算到设计稿', async () => {
+  const { scene, player } = harness()
+  player.story.actors.chara_1 = { file: '/body.png', scene: '/scene.json' }
+  player.portraitScene = async () => ({
+    width: 3072,
+    height: 1728,
+    layers: [
+      { file: '/body.png', x: -1000, y: 200, width: 1600, height: 1800, active: true, name: 'Pose/Body' },
+    ],
+  })
+
+  const record = await scene.actor('chara_1')
+  const [body] = record.layers
+  assert.equal(body.x, -625)
+  assert.equal(body.y, 125)
+  assert.equal(body.width, 1000)
+  assert.equal(body.height, 1125)
+  assert.equal(body.el.style.width, 'calc(1000 * var(--dotabyss-unit))')
+  assert.equal(body.el.style.left, 'calc(-625 * var(--dotabyss-unit))')
+})
+
 test('场景:charaMask 按窗口裁图层而不是 0 尺寸的 body', async () => {
   const { scene } = harness()
   const record = actor(scene)
@@ -449,8 +470,9 @@ test('场景:charaMask 按窗口裁图层而不是 0 尺寸的 body', async () =
   })
 
   await run(scene, 'charamask', ['chara_1', '450', '0'])
-  // 窗口宽 450、半宽 225：图层左右边缘各超出 75。
-  assert.match(layerEl.style.clipPath, /inset\(0 calc\(75 \* var\(--dotabyss-unit\)\) 0 calc\(75 \* var\(--dotabyss-unit\)\)\)/u)
+  // 左右两量是锚点两侧的可见范围(乘 0.625 后为 281.25 与 0):
+  // 图层 [-300, 300] 左侧超出 18.75,右侧整段 300 都在窗口外。
+  assert.match(layerEl.style.clipPath, /inset\(0 calc\(300 \* var\(--dotabyss-unit\)\) 0 calc\(18\.75 \* var\(--dotabyss-unit\)\)\)/u)
   assert.equal(record.body.style.clipPath, undefined)
 
   await run(scene, 'charamask', ['chara_1', '1536', '1536'])
