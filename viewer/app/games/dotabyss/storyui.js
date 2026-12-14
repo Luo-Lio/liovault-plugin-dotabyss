@@ -20,6 +20,26 @@ const TEXT_ROOT = ROOT + '/ViewGroup/Texts'
 /** 设置项存储键；与参考实现同名，切回参考播放器时仍能读到同一份偏好。 */
 const STORAGE_KEY = 'dotabyss-story-options-v1'
 
+/**
+ * 找当前对白之后下一个段落的第一句；缺少段落或对白时回退到章节末尾逻辑。
+ * @param {object|null} program - 当前剧情程序。
+ * @param {number} line - 当前引擎对白序号。
+ * @returns {number|null} 下一段第一句的对白序号。
+ */
+export function nextSegmentDialogue(program, line) {
+  const commands = Array.isArray(program?.commands) ? program.commands : []
+  if (!Number.isInteger(line) || line < 0) return null
+  const current = commands.findIndex((action) => action?.dialogue === line)
+  if (current < 0) return null
+  const segment = commands.findIndex((action, index) => index > current && action?.op === 'segment')
+  if (segment < 0) return null
+  for (let index = segment + 1; index < commands.length; index += 1) {
+    const dialogue = commands[index]?.dialogue
+    if (dialogue !== undefined) return Number.isInteger(dialogue) ? dialogue : null
+  }
+  return null
+}
+
 /** @returns {object} 一份默认设置。 */
 function defaults() {
   return {
@@ -454,15 +474,35 @@ export class StoryUi {
   openSkip() {
     const view = this.popup('Popup_NovelSkip', '跳过剧情')
     if (!view) return
-    view.setText('Box/Contents/Box/Scenario/Text', this.player.story.title ?? '')
+    const player = this.player
+    const program = player?.program
+    const engine = player?.engine
+    const title = player?.story?.title
+    if (title) {
+      view.setText('Box/TextTitle', title)
+      view.setText('Box/Contents/Box/Scenario/Text', title)
+    }
+    if (Number.isInteger(engine?.line) && Number.isInteger(program?.dialogue) && program.dialogue > 0) {
+      const current = Math.max(1, Math.min(program.dialogue, engine.line + 1))
+      view.setText('Box/Contents/Text', `第 ${current} 句 / 共 ${program.dialogue} 句`)
+      view.setText('Box/Contents/TextNote', nextSegmentDialogue(program, engine.line) === null
+        ? '确认后跳到本章末尾。'
+        : '确认后跳到下一段。')
+    }
     this.safeBind(view, 'Box/Contents/Popup_ButtonSet2/Button_Cancel', '继续播放', () => this.closeModal(true))
     this.safeBind(view, 'Box/Contents/Popup_ButtonSet2/Button_Confirm', '跳过本章剧情', async () => {
       this.closeModal(true)
-      this.player.setAuto(false)
-      const target = Math.max(0, (this.player.program.dialogue ?? 1) - 1)
-      await this.player.engine.seek(target)
-      this.player.reveal()
-      await this.player.engine.next()
+      if (!program || !engine || typeof engine.seek !== 'function') return
+      player.setAuto?.(false)
+      const segmentTarget = nextSegmentDialogue(program, engine.line)
+      if (segmentTarget !== null) {
+        await engine.seek(segmentTarget)
+        return
+      }
+      const target = Math.max(0, (program.dialogue ?? 1) - 1)
+      await engine.seek(target)
+      player.reveal?.()
+      await engine.next?.()
     })
   }
 

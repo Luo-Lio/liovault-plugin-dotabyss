@@ -72,10 +72,10 @@ test('流畅模式:写入 1/0 并能读回,存储不可用时返回 false', () =
   assert.equal(writeSmoothMode(true, { setItem() { throw new Error('quota') } }), false)
 })
 
-test('像素预算:默认 220 万,流畅模式 110 万', () => {
-  assert.equal(LIVE2D_FRAME_PIXELS.normal, 2_200_000)
+test('像素预算:默认 420 万,流畅模式 110 万', () => {
+  assert.equal(LIVE2D_FRAME_PIXELS.normal, 4_200_000)
   assert.equal(LIVE2D_FRAME_PIXELS.smooth, 1_100_000)
-  assert.equal(live2dPixelBudget(false), 2_200_000)
+  assert.equal(live2dPixelBudget(false), 4_200_000)
   assert.equal(live2dPixelBudget(true), 1_100_000)
 })
 

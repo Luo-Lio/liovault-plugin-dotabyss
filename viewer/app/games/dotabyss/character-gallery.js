@@ -412,6 +412,8 @@ export class CharacterGallery {
    * @param {(path: string) => Promise<object>} options.loadScene - 读取并校验分层场景。
    * @param {(path: string) => Promise<object>} options.loadVoice - 读取并校验语音索引。
    * @param {(panel: HTMLElement) => (() => void)|void} [options.fillStory] - 填剧情面板。
+   * @param {(tab: string, previous: string) => void} [options.onTabChange] - 标签切换后的回调；
+   *   页面用它停掉已隐藏面板里的播放器。
    */
   constructor({
     host,
@@ -422,6 +424,7 @@ export class CharacterGallery {
     loadScene,
     loadVoice,
     fillStory,
+    onTabChange,
   }) {
     if (!host) throw new Error('角色鉴赏缺少宿主元素')
     if (!roster) throw new Error('角色鉴赏缺少角色目录')
@@ -432,6 +435,7 @@ export class CharacterGallery {
     this.loadScene = loadScene
     this.loadVoice = loadVoice
     this.fillStory = typeof fillStory === 'function' ? fillStory : null
+    this.onTabChange = typeof onTabChange === 'function' ? onTabChange : null
     this.entries = portraitEntries(roster.skins)
     this.counts = {
       art: this.entries.length,
@@ -762,6 +766,7 @@ export class CharacterGallery {
       if (focus) this.tabButtons.get(key)?.focus({ preventScroll: true })
       return
     }
+    const previous = this.state.tab
     this.state.tab = key
     for (const [name, panel] of this.panels) panel.hidden = name !== key
     for (const [name, tab] of this.tabButtons) {
@@ -776,6 +781,7 @@ export class CharacterGallery {
       this.openStory = null
       open()
     }
+    this.onTabChange?.(key, previous)
     this.syncZoomUi()
   }
 

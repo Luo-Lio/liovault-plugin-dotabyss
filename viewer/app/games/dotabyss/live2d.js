@@ -444,14 +444,20 @@ export class LiveStage {
    * @param {() => number} options.clock - 脚本时钟（秒）。
    * @param {number} [options.pixelBudget] - 渲染缓冲的像素预算；缺省用默认档。
    * @param {boolean} [options.postProcess] - 是否启用泛光与色差；缺省启用。
+   * @param {number} [options.mosaicScale] - 马赛克块缩放；1 为原样，0.5 为弱码。
+   * @param {number} [options.frameScale] - 取景缩放；1 为原版，小于 1 拉远看全，大于 1 推近。
    */
-  constructor({ layer, asset, fetchJson, clock, pixelBudget = FRAME_PIXELS, postProcess = true }) {
+  constructor({ layer, asset, fetchJson, clock, pixelBudget = FRAME_PIXELS, postProcess = true, mosaicScale = 1, frameScale = 1 }) {
     this.layer = layer
     this.asset = asset
     this.fetchJson = fetchJson
     this.clock = clock
     this.pixelBudget = pixelBudget
     this.postProcessEnabled = postProcess !== false
+    this.mosaicScale = mosaicScale
+    this.frameScale = Number.isFinite(Number(frameScale)) && Number(frameScale) > 0
+      ? Math.min(3, Math.max(0.25, Number(frameScale)))
+      : 1
     this.model = null
     this.modelId = ''
     this.app = null
@@ -481,6 +487,29 @@ export class LiveStage {
   /** @returns {boolean} 是否已有可播放的模型。 */
   get active() {
     return Boolean(this.model)
+  }
+
+  /**
+   * 更新马赛克缩放；已载入的模型下一帧生效，之后载入的模型也用同一档。
+   * @param {number} scale - 缩放系数，1 为原样，0.5 为弱码。
+   * @returns {void}
+   */
+  setMosaicScale(scale) {
+    this.mosaicScale = scale
+    if (this.model) this.renderers.get(this.model)?.setMosaicScale?.(scale)
+  }
+
+  /**
+   * 调整取景缩放；已载入的模型立即重算，之后载入的模型沿用同一值。
+   * @param {number} value - 1 为原版，小于 1 拉远看全，大于 1 推近。
+   * @returns {boolean} 是否接受该值。
+   */
+  setFrameScale(value) {
+    const scale = Number(value)
+    if (!Number.isFinite(scale) || scale <= 0) return false
+    this.frameScale = Math.min(3, Math.max(0.25, scale))
+    this.fit(true)
+    return true
   }
 
   /**
@@ -599,7 +628,7 @@ export class LiveStage {
       return false
     }
     try {
-      this.renderers.set(model, new DotabyssMaterialRenderer(model.internalModel, materials, { linear }))
+      this.renderers.set(model, new DotabyssMaterialRenderer(model.internalModel, materials, { linear, mosaicScale: this.mosaicScale }))
       this.materialNote = ''
       return true
     } catch (error) {
@@ -826,7 +855,7 @@ export class LiveStage {
     // 原生画布含动作过冲；按 1920×1080 的中央取景框铺满，避免露出未完成的边缘。
     const ratio = size.height / AUTHORING_HEIGHT
     const frame = { width: FRAME_WIDTH * ratio, height: FRAME_HEIGHT * ratio }
-    const scale = Math.max(width / frame.width, height / frame.height)
+    const scale = Math.max(width / frame.width, height / frame.height) * this.frameScale
     this.model.scale.set(scale)
     this.model.position.set((width - size.width * scale) / 2, (height - size.height * scale) / 2)
   }

@@ -15,6 +15,7 @@ import { characterStoryGroups } from '../../viewer/app/games/dotabyss/dotabyss-b
 import { isR18Story } from '../../viewer/app/games/dotabyss/dotabyss-story-series.js'
 import { pendingTaskProgress, taskTitle } from '../../viewer/app/games/dotabyss/dotabyss-tasks.js'
 import { portraitEntries } from '../../viewer/app/games/dotabyss/character-gallery.js'
+import { nextSegmentDialogue } from '../../viewer/app/games/dotabyss/storyui.js'
 
 const html = readFileSync(new URL('../../viewer/app/games/dotabyss/index.html', import.meta.url), 'utf8')
 const css = readFileSync(new URL('../../viewer/app/games/dotabyss/page.css', import.meta.url), 'utf8')
@@ -22,6 +23,7 @@ const js = readFileSync(new URL('../../viewer/app/games/dotabyss/page.js', impor
 const batchDownload = readFileSync(new URL('../../viewer/app/core/batch-download.js', import.meta.url), 'utf8')
 const gallery = readFileSync(new URL('../../viewer/app/games/dotabyss/character-gallery.js', import.meta.url), 'utf8')
 const cover = readFileSync(new URL('../../viewer/app/games/dotabyss/story-cover.js', import.meta.url), 'utf8')
+const storyui = readFileSync(new URL('../../viewer/app/games/dotabyss/storyui.js', import.meta.url), 'utf8')
 
 test('页面:剧情、角色与播放器模板都已就位', () => {
   assert.match(html, /href="\.\/page\.css"/u)
@@ -41,7 +43,7 @@ test('页面:剧情、角色与播放器模板都已就位', () => {
   assert.match(html, /<template id="paPlayerTemplate">/u)
   assert.match(html, /data-role="notice"[^>]*aria-live="polite"/u)
   for (const role of ['stage', 'bg', 'cast', 'dialogue', 'narration', 'status', 'notice',
-    'prev', 'play', 'next', 'stop', 'fullscreen']) {
+    'prev', 'play', 'next', 'stop', 'smooth', 'mosaic', 'fullscreen']) {
     assert.match(html, new RegExp(`data-role="${role}"`, 'u'), role)
   }
   assert.match(html, /class="pa-frame"[^>]*type="button"[^>]*data-role="stage"/u)
@@ -61,6 +63,67 @@ test('剧情:当前章节可按需下载未完成的剧情素材', () => {
   assert.match(js, /dom\.chapterDownload\.hidden = !isLocal \|\| !hasStoryKey \|\| chapter\.playable >= chapter\.stories\.length/u)
   assert.match(js, /dom\.chapterDownload\.hidden = true/u)
   assert.match(js, /allow_version_change: true, story_keys: keys \}, '剧情 · ' \+ \(chapter\.title \|\| '本章'\)/u)
+})
+
+test('剧情:进入角色剧情标签不默认起播,切走时停掉播放器', () => {
+  assert.match(js, /charPlayer\?\.setQueue\(character\.stories, 0, \{[\s\S]{0,400}?\}, \{ autoplay: false \}\)/u)
+  assert.match(js, /onTabChange: \(tab, previous\) => \{\s*if \(previous === 'story' && tab !== 'story'\) charPlayer\?\.stop\(\)/u)
+  assert.match(js, /if \(currentView === 'story' && name !== 'story'\) storyPlayer\?\.stop\(\)/u)
+})
+
+test('马赛克:控制条按钮与档位切换都已接线', () => {
+  assert.match(html, /data-role="mosaic"/u)
+  assert.match(html, /data-role="mosaic-level"/u)
+  assert.match(js, /nodes\.mosaic\.addEventListener\('click', \(\) => cycleMosaic\(\)\)/u)
+})
+
+test('剧情播放器:进度条按对白序号定位,拖动仅在松开时提交', () => {
+  assert.match(html, /class="pa-track" data-role="progress" role="slider" tabindex="0"[^>]*aria-label="剧情进度"/u)
+  assert.match(html, /aria-valuemin="0"[^>]*aria-valuemax="0"[^>]*aria-valuenow="0"[^>]*aria-valuetext=/u)
+  assert.doesNotMatch(html, /class="pa-track"[^>]*aria-hidden="true"/u)
+  assert.match(js, /nodes\.progress\.addEventListener\('pointerdown'/u)
+  assert.match(js, /nodes\.progress\.addEventListener\('pointermove'/u)
+  assert.match(js, /nodes\.progress\.addEventListener\('pointerup'/u)
+  assert.match(js, /if \(target !== null && !seek\(target\)\) updateProgress\(\)/u)
+  assert.match(js, /event\.key === 'ArrowLeft'/u)
+  assert.match(js, /event\.key === 'ArrowRight'/u)
+  assert.match(js, /event\.key === 'Home'/u)
+  assert.match(js, /event\.key === 'End'/u)
+  assert.match(css, /\.pa-track\s*\{[^}]*height:\s*16px[^}]*background:\s*transparent/u)
+  assert.match(css, /\.pa-track::before\s*\{[^}]*height:\s*3px/u)
+  assert.match(css, /\.pa-track:focus-visible/u)
+  assert.match(css, /\.pa-track\[aria-disabled="true"\]/u)
+
+  const { progressDialogueAt } = extractLocalFunctions(['progressDialogueAt'])
+  const track = { getBoundingClientRect: () => ({ left: 100, width: 200 }) }
+  assert.equal(progressDialogueAt(track, 100, 5), 0)
+  assert.equal(progressDialogueAt(track, 200, 5), 2)
+  assert.equal(progressDialogueAt(track, 300, 5), 4)
+  assert.equal(progressDialogueAt(track, 50, 5), 0)
+  assert.equal(progressDialogueAt(track, 350, 5), 4)
+  assert.equal(progressDialogueAt(track, 200, 0), null)
+})
+
+test('跳过剧情:当前对白后的下一段定位与弹窗摘要均使用真实数据', () => {
+  const program = {
+    commands: [
+      { op: 'message', dialogue: 0 },
+      { op: 'segment' },
+      { op: 'fade' },
+      { op: 'message', dialogue: 1 },
+      { op: 'message', dialogue: 2 },
+    ],
+    dialogue: 3,
+  }
+  assert.equal(nextSegmentDialogue(program, 0), 1)
+  assert.equal(nextSegmentDialogue(program, 1), null)
+  assert.equal(nextSegmentDialogue(program, -1), null)
+  assert.equal(nextSegmentDialogue(null, 0), null)
+  assert.match(storyui, /view\.setText\('Box\/TextTitle', title\)/u)
+  assert.match(storyui, /view\.setText\('Box\/Contents\/Text',/u)
+  assert.match(storyui, /view\.setText\('Box\/Contents\/TextNote',/u)
+  assert.match(storyui, /const segmentTarget = nextSegmentDialogue\(program, engine\.line\)/u)
+  assert.match(storyui, /typeof engine\.seek !== 'function'/u)
 })
 
 function extractLocalFunctions(names, context = {}) {

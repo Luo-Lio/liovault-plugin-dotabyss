@@ -40,7 +40,18 @@ class DotabyssUpdateProvider:
     modes = MODES
     uses_manifest = True
     manifest_rules_version = MANIFEST_RULES_VERSION
-    light_payload = {"sections": ["icon", "story-script", "story-s"]}
+    # 基础资料只需要剧情脚本、剧情缩略图与角色图标；`icon` 段还含商店、
+    # 横幅、扭蛋等观看层自绘界面不读的贴图，用候选组表达并集而不是整段取回。
+    light_payload = {
+        "alternatives": [
+            {"sections": ["story-script", "story-s"]},
+            {"prefixes": [
+                "Assets/Project/LazyAssets/R18-Only/Icon/CharaIcon/",
+                "Assets/Project/LazyAssets/R18-Only/Icon/CharaCutin/",
+                "Assets/Project/LazyAssets/General/Icon/CharaIcon/",
+            ]},
+        ],
+    }
 
     def default_manifest_cdn(self) -> str:
         """DOTABYSS 的清单刷新走自己的 TLS 1.3 直连，不用外部 CDN 参数。"""

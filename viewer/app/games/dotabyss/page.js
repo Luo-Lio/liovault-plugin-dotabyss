@@ -42,7 +42,13 @@ import { createResourceImport, readSessionLocal } from '../../core/resource-impo
 import { cancelTask, listTasks, startTask } from '../../core/downloads.js'
 import { showLaunchNoticeOnce } from '../../core/notice.js'
 import { currentDebugIndex, debugSummary, seekTargetFor } from './dotabyss-debug.js'
-import { readSmoothMode, writeSmoothMode } from '../../core/playback-settings.js'
+import {
+  MOSAIC_LEVELS,
+  readMosaicScale,
+  readSmoothMode,
+  writeMosaicScale,
+  writeSmoothMode,
+} from '../../core/playback-settings.js'
 import { DotabyssPlayer, prefersNativeWindow } from './player.js'
 import { createPlayerFullscreen } from './player-fullscreen.js'
 import { HoldForward } from './hold-forward.js'
@@ -72,6 +78,30 @@ const TONES = Object.freeze(['violet', 'magenta', 'cyan'])
 const DEBUG_ENABLED = new URLSearchParams(window.location.search).get('debug') === '1'
 /** 流畅模式在页面内只保留一份运行时值；持久化失败也不影响本次浏览。 */
 let smoothMode = readSmoothMode()
+/** 马赛克强度档位，同上；只影响 Live2D 马赛克块大小。 */
+let mosaicScale = readMosaicScale()
+/** 动态 CG 取景缩放；0.5 拉远看全，2 推近。存本地，下次打开沿用。 */
+const LIVE2D_SCALE_KEY = 'dotabyss-cg-scale'
+let live2dScale = readLive2dScale()
+
+/** @returns {number} 已保存的取景缩放；坏值回落到 1。 */
+function readLive2dScale() {
+  try {
+    const value = Number(localStorage.getItem(LIVE2D_SCALE_KEY))
+    return Number.isFinite(value) && value >= 0.5 && value <= 2 ? value : 1
+  } catch {
+    return 1
+  }
+}
+
+/** @param {number} value - 取景缩放。 @returns {void} */
+function writeLive2dScale(value) {
+  try {
+    localStorage.setItem(LIVE2D_SCALE_KEY, String(value))
+  } catch {
+    // 隐私模式下写不进去，只在本次浏览生效。
+  }
+}
 
 /** @type {{root: string, generation: string, source: object|null, index: object|null, baseEntries: object[], overlay: object|null, assetBase: string, ui: string|null, live2d: object}} */
 const library = { root: '/lib', generation: '', source: null, index: null, baseEntries: [], overlay: null, assetBase: '', ui: null, live2d: {} }
@@ -177,6 +207,22 @@ function isMissingManifest(error) {
 /** @param {HTMLElement} node - 进度条内层。 @param {number} percent - 0–100。 @returns {void} */
 function setBar(node, percent) {
   if (node) node.style.width = Math.max(0, Math.min(100, percent)) + '%'
+}
+
+/**
+ * 按进度条横坐标换算对白序号；拖动时只返回预览目标，不触发播放引擎。
+ * @param {HTMLElement} node - 进度条命中区。
+ * @param {number} clientX - 指针横坐标。
+ * @param {number} total - 对白总数。
+ * @returns {number|null} 0 到 total - 1 的对白序号。
+ */
+function progressDialogueAt(node, clientX, total) {
+  const count = Number(total)
+  const x = Number(clientX)
+  const rect = node?.getBoundingClientRect?.()
+  if (!rect || !(rect.width > 0) || !(count > 0) || !Number.isFinite(x)) return null
+  const ratio = Math.max(0, Math.min(1, (x - rect.left) / rect.width))
+  return Math.round(ratio * (count - 1))
 }
 
 const AUDIO_MISSING_PREFIXES = Object.freeze(['语音:', 'BGM:', '背景语音:', '音效:'])
@@ -438,6 +484,21 @@ function syncSmoothToggles(value) {
   }
 }
 
+/** @param {number} value - 当前档位。 @returns {void} 同步所有播放器的马赛克开关。 */
+function syncMosaicToggles(value) {
+  const label = value === 1 ? '标准码 1.0 倍'
+    : value === 0.5 ? '弱码 0.5 倍'
+      : value === 0.25 ? '更弱 0.25 倍' : '去码'
+  for (const button of document.querySelectorAll('[data-role="mosaic"]')) {
+    button.setAttribute('aria-pressed', value < 1 ? 'true' : 'false')
+    button.dataset.level = String(value)
+    button.setAttribute('aria-label', '马赛克强度：' + label + '，点击切换')
+    button.title = '马赛克强度：' + label + '（点击切换）'
+    const level = button.querySelector('[data-role="mosaic-level"]')
+    if (level) level.textContent = value === 1 ? '1' : value === 0.5 ? '½' : value === 0.25 ? '¼' : '0'
+  }
+}
+
 /** @returns {void} 把所有检查器开关同步到当前开合状态。 */
 function syncDebugToggles() {
   for (const button of document.querySelectorAll('[data-role="debug"]')) {
@@ -679,6 +740,7 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
     title: titleNode,
     time: q('time'),
     depth: q('depth'),
+    progress: q('progress'),
     track: q('track'),
     clock: q('clock'),
     prev: q('prev'),
@@ -686,6 +748,8 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
     next: q('next'),
     stop: q('stop'),
     smooth: q('smooth'),
+    mosaic: q('mosaic'),
+    cgscale: q('cgscale'),
     debug: q('debug'),
     fullscreen: q('fullscreen'),
   }
@@ -694,6 +758,8 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
   nodes.cast.hidden = true
   nodes.debug.hidden = !DEBUG_ENABLED
   nodes.smooth.setAttribute('aria-pressed', smoothMode ? 'true' : 'false')
+  syncMosaicToggles(mosaicScale)
+  if (nodes.cgscale) nodes.cgscale.value = String(live2dScale)
   const fullscreen = createPlayerFullscreen({
     root: rootNode,
     document,
@@ -722,6 +788,10 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
   let startAuto = false
   /** 流畅模式重挂期间忽略重复点击，避免两次销毁/挂载互相踩。 */
   let smoothBusy = false
+  /** 进度条拖动中的对白预览；提交前不触碰引擎。 */
+  let progressPreview = null
+  let progressPointerId = null
+  let progressDragging = false
 
   /** @param {string} message - 状态文本。 @param {string} [tone] - warning/error。 @returns {void} */
   function setStatus(message, tone = '') {
@@ -729,6 +799,11 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
     nodes.status.hidden = !message
     if (tone) nodes.status.dataset.tone = tone
     else nodes.status.removeAttribute('data-tone')
+  }
+
+  /** @returns {boolean} 当前是否满足 `seek()` 的原有就绪条件。 */
+  function seekReady() {
+    return Boolean(program) && Boolean(player) && !['loading', 'blocked', 'error', 'empty'].includes(status)
   }
 
   /** @returns {void} 按当前状态更新舞台无障碍名称。 */
@@ -757,14 +832,27 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
     nodes.stop.disabled = !ready || status === 'stopped'
     nodes.prev.disabled = !ready || line <= 0
     nodes.next.disabled = !ready
+    nodes.progress.setAttribute('aria-disabled', seekReady() ? 'false' : 'true')
     nodes.idle.hidden = Boolean(story)
   }
 
   /** @returns {void} 同步进度条与计数。 */
   function updateProgress() {
     const total = program?.dialogue ?? 0
-    setBar(nodes.track, total > 0 ? (shown / total) * 100 : 0)
-    nodes.clock.textContent = total > 0 ? `${pad3(shown)} / ${pad3(total)}` : '— / —'
+    const max = Math.max(0, total - 1)
+    const previewing = progressPreview !== null && total > 0
+    const dialogue = previewing
+      ? Math.max(0, Math.min(max, progressPreview))
+      : Math.max(0, Math.min(max, shown > 0 ? shown - 1 : 0))
+    const count = previewing ? dialogue + 1 : Math.max(0, Math.min(total, shown))
+    setBar(nodes.track, total > 0 ? (count / total) * 100 : 0)
+    nodes.progress.setAttribute('aria-valuemax', String(max))
+    nodes.progress.setAttribute('aria-valuenow', String(dialogue))
+    nodes.progress.setAttribute('aria-valuetext', total > 0
+      ? (count > 0 ? `第 ${count} 句，共 ${total} 句` : `尚未开始，共 ${total} 句`)
+      : '尚未载入剧情')
+    nodes.progress.setAttribute('aria-disabled', seekReady() ? 'false' : 'true')
+    nodes.clock.textContent = total > 0 ? `${pad3(count)} / ${pad3(total)}` : '— / —'
     if (story) {
       if (!story.playable) nodes.time.textContent = story.blockers.length + ' 项阻断'
       else if (status === 'loading') nodes.time.textContent = '读取中'
@@ -834,6 +922,10 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
   function resetVisuals() {
     destroyEngine()
     shown = 0
+    progressPreview = null
+    progressPointerId = null
+    progressDragging = false
+    nodes.progress.classList.remove('is-dragging')
     windowNote = ''
     live2dNote = ''
     spineNote = ''
@@ -900,6 +992,8 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
       nativeWindow: prefersNativeWindow(window.innerWidth),
       live2d: library.live2d,
       smooth: smoothMode,
+      mosaicScale,
+      live2dScale,
       onLine: () => syncFromPlayer(),
       onEnd: () => endPlayback(),
       onError: (error) => fail(error),
@@ -918,6 +1012,8 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
       spineNote = String(reason ?? '')
       updateNotice()
     }
+    // 详情页的播放器是后挂的，按钮状态要在挂载后补同步一次。
+    syncMosaicToggles(mosaicScale)
     return mounted
   }
 
@@ -1068,9 +1164,8 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
    * @returns {boolean} 接受跳转时为 true。
    */
   function seek(dialogue) {
-    if (!program || !player) return false
+    if (!seekReady()) return false
     if (!Number.isInteger(dialogue) || dialogue < 0) return false
-    if (['loading', 'blocked', 'error', 'empty'].includes(status)) return false
     startAuto = false
     const wasPlaying = status === 'playing'
     if (!wasPlaying) player.setAuto(false)
@@ -1120,6 +1215,22 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
     } finally {
       smoothBusy = false
     }
+  }
+
+  /**
+   * 在 1.0 / 0.5 / 0.25 三档间循环，写入设置并热切当前播放器。
+   * @returns {void}
+   */
+  function cycleMosaic() {
+    const index = MOSAIC_LEVELS.indexOf(mosaicScale)
+    mosaicScale = MOSAIC_LEVELS[(index + 1) % MOSAIC_LEVELS.length]
+    const saved = writeMosaicScale(mosaicScale)
+    syncMosaicToggles(mosaicScale)
+    player?.setMosaicScale(mosaicScale)
+    const note = '马赛克强度：' + (mosaicScale === 1 ? '标准 1.0 倍'
+      : mosaicScale === 0.5 ? '弱码 0.5 倍'
+        : mosaicScale === 0.25 ? '更弱 0.25 倍' : '去码') + '。'
+    showToast(saved ? note : note + '本地存储不可用，设置只在本次浏览有效。')
   }
 
   /** @returns {void} 停止并清空舞台，保留已加载的程序供重播。 */
@@ -1221,7 +1332,7 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
   function select(target) {
     const next = queue[target]
     if (!next) return
-    if (story && story.key === next.key && status !== 'error' && status !== 'empty') {
+    if (story && story.key === next.key && !['error', 'empty', 'stopped'].includes(status)) {
       index = target
       applyContext()
       if (onIndexChange) onIndexChange(index)
@@ -1277,6 +1388,64 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
   nodes.next.addEventListener('click', advance)
   nodes.play.addEventListener('click', play)
   nodes.stop.addEventListener('click', stop)
+  nodes.progress.addEventListener('pointerdown', (event) => {
+    if (!seekReady()) return
+    const target = progressDialogueAt(nodes.progress, event.clientX, program?.dialogue ?? 0)
+    if (target === null) return
+    progressDragging = true
+    progressPointerId = event.pointerId
+    progressPreview = target
+    nodes.progress.classList.add('is-dragging')
+    nodes.progress.focus({ preventScroll: true })
+    nodes.progress.setPointerCapture?.(event.pointerId)
+    event.preventDefault()
+    updateProgress()
+  })
+  nodes.progress.addEventListener('pointermove', (event) => {
+    if (!progressDragging || event.pointerId !== progressPointerId) return
+    const target = progressDialogueAt(nodes.progress, event.clientX, program?.dialogue ?? 0)
+    if (target === null) return
+    event.preventDefault()
+    progressPreview = target
+    updateProgress()
+  })
+  const cancelProgress = (event) => {
+    if (!progressDragging || event.pointerId !== progressPointerId) return
+    progressDragging = false
+    progressPointerId = null
+    progressPreview = null
+    nodes.progress.classList.remove('is-dragging')
+    updateProgress()
+  }
+  nodes.progress.addEventListener('pointercancel', cancelProgress)
+  nodes.progress.addEventListener('lostpointercapture', () => {
+    if (progressDragging) cancelProgress({ pointerId: progressPointerId })
+  })
+  nodes.progress.addEventListener('pointerup', (event) => {
+    if (!progressDragging || event.pointerId !== progressPointerId) return
+    event.preventDefault()
+    const target = progressPreview
+    progressDragging = false
+    progressPointerId = null
+    progressPreview = null
+    nodes.progress.classList.remove('is-dragging')
+    if (nodes.progress.hasPointerCapture?.(event.pointerId)) nodes.progress.releasePointerCapture(event.pointerId)
+    if (target !== null && !seek(target)) updateProgress()
+  })
+  nodes.progress.addEventListener('keydown', (event) => {
+    if (!seekReady()) return
+    const total = program?.dialogue ?? 0
+    if (!(total > 0)) return
+    const current = Math.max(0, Math.min(total - 1, player?.engine?.line ?? 0))
+    let target = null
+    if (event.key === 'ArrowLeft') target = Math.max(0, current - 1)
+    else if (event.key === 'ArrowRight') target = Math.min(total - 1, current + 1)
+    else if (event.key === 'Home') target = 0
+    else if (event.key === 'End') target = total - 1
+    if (target === null) return
+    event.preventDefault()
+    if (target !== current && !seek(target)) updateProgress()
+  })
   nodes.fullscreen.addEventListener('click', () => { void fullscreen.toggle() })
 
   /**
@@ -1284,9 +1453,11 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
    * @param {object[]} stories - 章节内的剧情。
    * @param {number} start - 起始下标。
    * @param {object} nextContext - 页眉坐标。
+   * @param {{autoplay?: boolean}} [options] - `autoplay` 为 false 时只准备队列，
+   *   等用户点单集再起播；缺省 true。
    * @returns {void}
    */
-  function setQueue(stories, start, nextContext) {
+  function setQueue(stories, start, nextContext, { autoplay = true } = {}) {
     queue = stories
     context = nextContext
     const target = Math.max(0, Math.min(stories.length - 1, start))
@@ -1299,6 +1470,19 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
       program = null
       status = 'empty'
       setStatus('')
+      nodes.title.textContent = '未选择章节'
+      updateControls()
+      updateProgress()
+      updateStageLabel()
+      return
+    }
+    if (!autoplay) {
+      // 只排队不起播：进入剧情标签时先让用户挑一集，不默认播放第一集。
+      token += 1
+      resetVisuals()
+      program = null
+      status = 'empty'
+      setStatus('从右侧列表选择一段剧情开始播放。')
       nodes.title.textContent = '未选择章节'
       updateControls()
       updateProgress()
@@ -1333,6 +1517,12 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
   }
 
   nodes.smooth.addEventListener('click', () => { void toggleSmooth() })
+  nodes.mosaic.addEventListener('click', () => cycleMosaic())
+  nodes.cgscale?.addEventListener('input', () => {
+    live2dScale = Math.min(2, Math.max(0.5, Number(nodes.cgscale.value) || 1))
+    player?.setLive2dScale(live2dScale)
+    writeLive2dScale(live2dScale)
+  })
   nodes.debug.addEventListener('click', () => toggleDebug(api, nodes.debug))
 
   return api
@@ -2322,7 +2512,7 @@ function buildCharacterStory(character, index, panel) {
       no: index + 1,
       seed: index % 4,
       tone: TONES[index % TONES.length],
-    })
+    }, { autoplay: false })
   }
   list.addEventListener('click', (event) => {
     if (handleEpisodeDeleteClick(event)) return
@@ -2421,6 +2611,10 @@ function renderCharacter(id) {
     loadScene: (path) => loadDocument(path, parsePortraitScene),
     loadVoice: (path) => loadDocument(path, parseCharacterVoice),
     fillStory: (panel) => buildCharacterStory(character, index, panel),
+    // 离开剧情标签就停掉藏在面板里的剧情播放器，语音与音效不留在后台。
+    onTabChange: (tab, previous) => {
+      if (previous === 'story' && tab !== 'story') charPlayer?.stop()
+    },
   })
 }
 
@@ -3484,6 +3678,8 @@ function showView(name) {
     coverRenderer?.release()
     if (pendingCatalogRefresh) resumePendingCatalogRefresh()
   }
+  // 顶部标签切走剧情页时同样停播，避免隐藏的播放器在后台继续出声。
+  if (currentView === 'story' && name !== 'story') storyPlayer?.stop()
   dom.story.hidden = name !== 'story'
   dom.characters.hidden = name === 'story'
   dom.roster.hidden = name !== 'roster'

@@ -414,7 +414,10 @@ class DotabyssModule:
     def filter_delete_artifacts(
         payloads: Mapping[str, bytes], plan: Mapping[str, list[str]]
     ) -> dict[str, bytes]:
-        """从重建后的派生文件中移除已删除实体及其不可达文档。"""
+        """从重建后的派生文件中移除已删除实体及其不可达文档。
+
+        目录行保留：删除只清资源，角色仍显示名字、头像与下载入口，可以重新下载。
+        """
         return _filter_delete_artifacts(payloads, plan)
 
     @staticmethod
@@ -531,6 +534,7 @@ class DotabyssModule:
         index_path: Path,
         cache_dir: Path,
         cdn: str,
+        document: Mapping[str, Any] | None = None,
     ) -> "DotabyssModule":
         """为服务端采集构造绑定本机 catalog 的模块实例。
 
@@ -544,6 +548,7 @@ class DotabyssModule:
                 ``catalog_hash`` / ``source_asset_version``)。
             cache_dir: 采集器下载缓存目录(导出窗口场景时的依赖包来源)。
             cdn: CDN 根地址;离线快照模式不使用。
+            document: 已解析的下载清单;给出时不再读盘。
 
         Returns:
             DotabyssModule: 绑定到当前 catalog 的模块实例。
@@ -554,7 +559,9 @@ class DotabyssModule:
         复杂度:
             与 :func:`load_local_snapshot` 相同(解析一遍本机 catalog)。
         """
-        doc = json.loads(Path(index_path).read_text(encoding="utf-8"))
+        doc = document if document is not None else json.loads(
+            Path(index_path).read_text(encoding="utf-8")
+        )
         if str(doc.get("game") or "") != "dotabyss":
             raise ValueError("DOTABYSS 采集清单的 game 字段不正确")
         expected_hash = str(doc.get("catalog_hash") or "")
@@ -3151,9 +3158,16 @@ def _nested_string_values(value: Any) -> list[str]:
 
 
 def _filter_delete_catalog(
-    catalog: dict[str, Any], plan: Mapping[str, list[str]]
+    catalog: dict[str, Any],
+    plan: Mapping[str, list[str]],
+    *,
+    drop_rows: bool = True,
 ) -> None:
-    """按删除计划过滤角色、剧情和动态模型目录引用。"""
+    """按删除计划过滤动态模型引用；``drop_rows`` 时同时过滤角色、剧情目录行。
+
+    主目录在删除后保留角色与剧情行，页面仍能显示名字、头像与下载入口；
+    增量 overlay 只是官方目录的补丁，仍按删除计划整行移除。
+    """
     characters = set(plan.get("character_ids", []))
     arts = set(plan.get("art_ids", []))
     stories = set(plan.get("story_keys", []))
@@ -3168,7 +3182,7 @@ def _filter_delete_catalog(
         and re.fullmatch(r"[0-9]{9}", row["id"])
         and row["id"].endswith("000")
     }
-    for field in ("stories", "characters", "roster"):
+    for field in ("stories", "characters", "roster") if drop_rows else ():
         rows = catalog.get(field)
         if not isinstance(rows, list):
             continue
@@ -3368,7 +3382,7 @@ def _entry_art_ids(entry: Mapping[str, Any]) -> set[str]:
         matched = CHARACTER_VOICE_FILE_RE.search(PurePosixPath(key).name)
         return {matched.group(1)} if matched is not None else set()
     if kind == "icon":
-        return _explicit_art_ids(key)
+        return set(_DELETE_ART_TOKEN_RE.findall(PurePosixPath(key).name))
     if kind in {"emo", "cutin"}:
         return _explicit_art_ids(key)
     return set()
@@ -3703,6 +3717,17 @@ def _plan_delete(
             protected.add(portrait_key)
         protected.update(_role_resource_keys(entries, arts, [row], generation_root))
 
+    # 头像图标很小，删掉角色资源后名册仍要显示头像，所以按选中的 art 保护 CharaIcon。
+    protected.update(
+        key for key, entry in entries_by_key.items()
+        if entry.get("kind") == "icon"
+        and any(
+            _same_art_family(art, selected, family_bases)
+            for art in _entry_art_ids(entry)
+            for selected in selected_arts
+        )
+    )
+
     all_programs = _story_program_keys(generation_root)
     if not all_programs:
         all_programs = {
@@ -3781,7 +3806,7 @@ def _filter_delete_artifacts(
         if path:
             result.pop(path, None)
             result.pop(f"derived/{path}", None)
-    _filter_delete_catalog(catalog, plan)
+    _filter_delete_catalog(catalog, plan, drop_rows=False)
     result["catalog.json"] = _json_bytes(catalog)
     return result
 

@@ -21,6 +21,7 @@ function harness(commands) {
     finish: () => log.push('finish'),
     reveal: () => false,
     stopVoice: () => log.push('stopVoice'),
+    restoreAudio: () => log.push('restoreAudio'),
     execute: async (action, options = {}) => {
       log.push([action.op, Boolean(options.instant)])
     },
@@ -90,6 +91,19 @@ test('引擎:从第一句开始,推进到下一句,再回看时重放舞台', as
   // 回看先重建：背景与第一句都以立即模式执行，不播动画。
   assert.deepEqual(log.filter((item) => Array.isArray(item)).slice(-2), [['bg', true], ['message', true]])
   assert.deepEqual(lines, [0, 1, 0])
+})
+
+test('引擎:回看重放结束后先恢复音频,再执行目标对白', async () => {
+  const { engine, log } = harness([
+    command('bgmplay', ['bgm', 'intro'], { audio: 'assets/bgm/intro.ogg' }),
+    command('message', ['甲', '第一句'], { dialogue: 0 }),
+    command('message', ['甲', '第二句'], { dialogue: 1 }),
+  ])
+  await engine.start()
+  await engine.next()
+  await engine.previous()
+  const replay = log.slice(log.lastIndexOf('stop') + 1)
+  assert.deepEqual(replay.slice(-3), [['bgmplay', true], 'restoreAudio', ['message', true]])
 })
 
 test('引擎:wait 按脚本时间阻塞,到点后继续到下一句', async () => {

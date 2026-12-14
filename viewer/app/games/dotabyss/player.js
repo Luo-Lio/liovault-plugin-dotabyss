@@ -16,7 +16,7 @@ import { StoryUi } from './storyui.js'
 import { LiveStage } from './live2d.js'
 import { DotabyssClickEffect } from './click-effect.js'
 import { registerPausable } from '../../core/media-session.js'
-import { live2dPixelBudget } from '../../core/playback-settings.js'
+import { DEFAULT_MOSAIC_SCALE, live2dPixelBudget, normalizeMosaicScale } from '../../core/playback-settings.js'
 import { parseLive2d, parsePortraitScene, parseWindow } from './dotabyss-catalog.js'
 
 const DESIGN_WIDTH = 1920
@@ -135,6 +135,8 @@ export class DotabyssPlayer {
    * @param {boolean} [options.nativeWindow=true] - 是否启用原生对话框；窄屏关闭它，改用页面文本与控件。
    * @param {object} [options.live2d] - 动态 CG 模型表：``l2dshow`` 的参数 → 派生文档路径。
    * @param {boolean} [options.smooth] - 流畅模式：降低 Live2D 像素预算并关闭泛光与色差。
+   * @param {number} [options.mosaicScale] - 马赛克强度档位：1 标准，0.5 弱码，0.25 更弱。
+   * @param {number} [options.live2dScale] - 动态 CG 取景缩放：1 原版，小于 1 拉远看全。
    * @param {Function} [options.fetchImpl] - 可注入 fetch。
    * @param {Function} [options.onLine] - 每句对白回调。
    * @param {Function} [options.onEnd] - 播放结束回调。
@@ -155,6 +157,8 @@ export class DotabyssPlayer {
     nativeWindow = true,
     live2d = {},
     smooth = false,
+    mosaicScale = DEFAULT_MOSAIC_SCALE,
+    live2dScale = 1,
     fetchImpl = globalThis.fetch,
     onLine = () => {},
     onEnd = () => {},
@@ -193,6 +197,12 @@ export class DotabyssPlayer {
     // 流畅模式在建播放器时定档：LiveStage 首次显示模型时按它选预算与后期。
     // 切换档位由页面重挂播放器完成，不在播放中热改渲染缓冲。
     this.smooth = Boolean(smooth)
+    // 马赛克档位只改块大小，可以在播放中热切；不重建渲染缓冲。
+    this.mosaicScale = normalizeMosaicScale(mosaicScale)
+    // 动态 CG 取景缩放；只重算相机，不重建渲染缓冲。
+    this.live2dScale = Number.isFinite(Number(live2dScale)) && Number(live2dScale) > 0
+      ? Math.min(3, Math.max(0.25, Number(live2dScale)))
+      : 1
     this.onLive2dNotice = onLive2dNotice
     this.live = null
     this.live2dId = ''
@@ -218,6 +228,7 @@ export class DotabyssPlayer {
     this.typeTimer = 0
     this.unhandledCommands = new Map()
     this.missingAudio = new Map()
+    this.silentAudio = new Map()
     this.destroyed = false
     this.pausedByPage = false
     this.mount()
@@ -232,7 +243,11 @@ export class DotabyssPlayer {
       stop: () => this.stopVisuals(),
       finish: () => this.audio.stopAll(),
       reveal: () => this.reveal(),
-      stopVoice: () => this.audio.stop('voice'),
+      stopVoice: () => {
+        this.audio.stop('voice')
+        this.audio.stop('log-voice')
+      },
+      restoreAudio: () => this.restoreAudio(),
       execute: (action, options) => this.execute(action, options),
     }, {
       onLine: (action, line) => {
@@ -555,6 +570,8 @@ export class DotabyssPlayer {
       clock: () => this.engine.time,
       pixelBudget: live2dPixelBudget(this.smooth),
       postProcess: !this.smooth,
+      mosaicScale: this.mosaicScale,
+      frameScale: this.live2dScale,
     })
     await this.live.show(parsed, { time })
     this.live2dId = id
@@ -569,6 +586,7 @@ export class DotabyssPlayer {
    */
   reset() {
     this.token += 1
+    this.silentAudio.clear()
     this.scene.reset()
     this.live?.hide()
     this.live2dId = ''
@@ -589,6 +607,19 @@ export class DotabyssPlayer {
   stopVisuals() {
     this.scene.reset()
     this.audio.stopAll()
+  }
+
+  /** @returns {void} 恢复静默重放后留下的 BGM/BGV 最终状态。 */
+  restoreAudio() {
+    const states = [...this.silentAudio.entries()]
+    this.silentAudio.clear()
+    for (const [tag, state] of states) {
+      this.audio.play(tag, state.path, {
+        kind: state.kind,
+        loop: state.loop,
+        volume: state.volume,
+      })
+    }
   }
 
   /**
@@ -613,6 +644,28 @@ export class DotabyssPlayer {
     this.auto = Boolean(value)
     if (this.auto) this.lineAt = performance.now()
     this.ui?.syncAuto()
+  }
+
+  /**
+   * 切换马赛克强度档位；只改 Live2D 马赛克块大小，可热切。
+   * @param {number} value - 1 标准，0.5 弱码，0.25 更弱。
+   * @returns {void}
+   */
+  setMosaicScale(value) {
+    this.mosaicScale = normalizeMosaicScale(value)
+    this.live?.setMosaicScale(this.mosaicScale)
+  }
+
+  /**
+   * 调整动态 CG 的取景缩放；只重算相机，可在播放中热切。
+   * @param {number} value - 1 原版，小于 1 拉远看全，大于 1 推近。
+   * @returns {void}
+   */
+  setLive2dScale(value) {
+    const scale = Number(value)
+    if (!Number.isFinite(scale) || scale <= 0) return
+    this.live2dScale = Math.min(3, Math.max(0.25, scale))
+    this.live?.setFrameScale(this.live2dScale)
   }
 
   /**
@@ -765,6 +818,7 @@ export class DotabyssPlayer {
     const immediate = instant || this.fastForward
     const op = action.op
     const args = action.args
+    if (silent && op === 'cleanall') this.silentAudio.clear()
     if (await this.scene.execute(action, { instant: immediate, silent, time })) return
 
     if (op === 'fade') {
@@ -797,6 +851,7 @@ export class DotabyssPlayer {
       return
     }
     if (op === 'segment') {
+      this.silentAudio.clear()
       this.audio.stopAll()
       this.scene.reset()
       this.live?.hide()
@@ -817,16 +872,20 @@ export class DotabyssPlayer {
       const kind = op === 'bgmplay' ? 'bgm' : op === 'bgvplay' ? 'bgv' : 'se'
       const offset = op === 'seplayingame' ? 1 : 0
       const loop = kind === 'bgm' || (kind === 'bgv' && enabled(args[3]))
-      if (silent && kind === 'se') return
-      this.audio.play(args[0] || op, action.audio, {
-        kind,
-        loop,
-        fade: immediate ? 0 : number(args[2 + offset]),
-        volume: kind === 'bgv' ? 1 : number(args[3 + offset], 1),
-      })
+      const tag = args[0] || op
+      const volume = kind === 'bgv' ? 1 : number(args[3 + offset], 1)
+      if (silent) {
+        if (kind !== 'se') this.silentAudio.set(tag, { path: action.audio, kind, loop, volume })
+        return
+      }
+      this.audio.play(tag, action.audio, { kind, loop, fade: immediate ? 0 : number(args[2 + offset]), volume })
       return
     }
     if (op === 'bgmstop' || op === 'bgvstop' || op === 'sestop') {
+      if (silent && op !== 'sestop') {
+        this.silentAudio.delete(args[0])
+        return
+      }
       await this.audio.stop(args[0], immediate ? 0 : number(args[1]))
       return
     }
@@ -839,12 +898,17 @@ export class DotabyssPlayer {
         }
         return
       }
-      if (silent) return
-      this.audio.play(args[0] || op, action.audio, {
+      const tag = args[0] || op
+      const state = { path: action.audio, kind: 'bgm', loop: true, volume: number(args[4], 1) }
+      if (silent) {
+        this.silentAudio.set(tag, state)
+        return
+      }
+      this.audio.play(tag, action.audio, {
         kind: 'bgm',
         loop: true,
         fade: immediate ? 0 : number(args[5]),
-        volume: number(args[4], 1),
+        volume: state.volume,
       })
       return
     }
@@ -865,6 +929,7 @@ export class DotabyssPlayer {
       return
     }
     if (op === 'cleanall') {
+      this.silentAudio.clear()
       this.audio.stopAll()
       this.scene.reset()
       this.live?.hide()

@@ -102,6 +102,26 @@ const BLEND_MODES = [
   'ONE_MINUS_SRC_COLOR', 'DST_ALPHA', 'ONE_MINUS_DST_ALPHA', 'SRC_ALPHA_SATURATE',
   'ONE_MINUS_SRC_ALPHA',
 ]
+/** 马赛克块的下限；0 会让着色器里的除法失去意义。 */
+const MIN_MOSAIC_SIZE = 0.01
+
+/**
+ * 按缩放系数取实际的马赛克块大小。
+ *
+ * 着色器按 ``1000 / size`` 取每轴的块数，所以系数越小块数越多、画面越细。
+ * 参数缺失或非法时回落到材质原值（缺省 10）与不缩放。
+ *
+ * @param {unknown} size - 材质表里的原始块大小。
+ * @param {unknown} [scale=1] - 缩放系数，1 为原样，0.5 为弱码。
+ * @returns {number} 传给 ``uSize`` 的正数。
+ */
+export function scaledMosaicSize(size, scale = 1) {
+  const base = Number(size)
+  const factor = Number(scale)
+  const safeBase = Number.isFinite(base) && base > 0 ? base : 10
+  const safeFactor = Number.isFinite(factor) && factor > 0 ? factor : 1
+  return Math.max(MIN_MOSAIC_SIZE, safeBase * safeFactor)
+}
 /** 参与绑定的 uniform 名；顺序与着色器声明一致。 */
 const UNIFORMS = [
   'uMatrix', 'uClipMatrix', 'uTexture', 'uMask', 'uScene', 'uTint', 'uModelColor',
@@ -205,17 +225,18 @@ export class DotabyssMaterialRenderer {
   /**
    * @param {object} internal - ``Live2DModel.internalModel``。
    * @param {object} data - ``materials.json`` 文档。
-   * @param {{linear?: boolean}} [options] - ``linear`` 为真时把贴图解码到线性空间，
+   * @param {{linear?: boolean, mosaicScale?: number}} [options] - ``linear`` 为真时把贴图解码到线性空间，
    *   交给后处理在线性空间泛光、最后统一编码回 sRGB；没有后处理时必须保持 sRGB，
-   *   否则画面会整体变暗。
+   *   否则画面会整体变暗。``mosaicScale`` 缩放马赛克块大小，1 为原样，0.5 为弱码。
    * @throws {Error} 材质表缺项或 WebGL 上下文不可用时抛出。
    */
-  constructor(internal, data, { linear = false } = {}) {
+  constructor(internal, data, { linear = false, mosaicScale = 1 } = {}) {
     if (!internal?.renderer || !internal?.coreModel) throw new Error('DOTABYSS 渲染器上下文不完整。')
     this.internal = internal
     this.renderer = internal.renderer
     this.core = internal.coreModel
     this.linear = Boolean(linear)
+    this.mosaicScale = mosaicScale
     this.hdr = false
     this.meshes = new WeakMap()
     this.profiles = buildProfiles(data, this.core.getDrawableCount(), (index) => this.core.getDrawableId(index))
@@ -231,6 +252,15 @@ export class DotabyssMaterialRenderer {
     this.captured = false
     this.original = null
     this.install()
+  }
+
+  /**
+   * 更新马赛克缩放；下一帧绘制立即生效，不重建渲染器。
+   * @param {number} scale - 缩放系数，1 为原样，0.5 为弱码。
+   * @returns {void}
+   */
+  setMosaicScale(scale) {
+    this.mosaicScale = scale
   }
 
   /** @returns {void} 把钩子挂到 Cubism 内部渲染器上。 */
@@ -386,6 +416,8 @@ export class DotabyssMaterialRenderer {
    */
   draw(profile, args, mask = null) {
     const [textureNo, indexCount, , indices, vertices, uvs, multiply, screen, opacity, , inverted] = args
+    // 0 档是去码：直接不画马赛克层，底层场景原样保留。
+    if (!mask && profile.mosaic && this.mosaicScale === 0) return
     const gl = this.renderer.gl
     this.prepare(gl)
     if (!mask && profile.mosaic) this.capture()
@@ -442,7 +474,7 @@ export class DotabyssMaterialRenderer {
     gl.uniform1i(u.uMosaic, profile.mosaic && !mask ? 1 : 0)
     gl.uniform4fv(u.uViewport, this.viewport || [0, 0, 1, 1])
     gl.uniform2fv(u.uOffset, profile.mosaic?.offset || [0, 0])
-    gl.uniform1f(u.uSize, profile.mosaic?.size || 10)
+    gl.uniform1f(u.uSize, scaledMosaicSize(profile.mosaic?.size || 10, this.mosaicScale))
     const previousCull = profile.cull ? gl.getParameter(gl.CULL_FACE_MODE) : null
     if (profile.cull) {
       gl.enable(gl.CULL_FACE)

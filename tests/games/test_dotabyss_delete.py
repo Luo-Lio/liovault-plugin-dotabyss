@@ -162,8 +162,9 @@ def test_plan_delete_character_includes_owned_assets_and_preserves_shared_or_gue
 
     assert "Assets/CharaStand111801000G.prefab" in plan["keys"]
     assert "Assets/CharaStand111801001G.prefab" in plan["keys"]
-    assert "Assets/Common_CharaIcon_M_111801000.png" in plan["keys"]
-    assert "Assets/Common_CharaIcon_M_111801001.png" in plan["keys"]
+    # 头像图标保留：删除后名册仍要显示该角色。
+    assert "Assets/Common_CharaIcon_M_111801000.png" not in plan["keys"]
+    assert "Assets/Common_CharaIcon_M_111801001.png" not in plan["keys"]
     assert "Assets/l2d_11180100012.prefab" in plan["keys"]
     assert any("Unit111801000" in key for key in plan["keys"])
     assert "Assets/outv_111801000.acb" in plan["keys"]
@@ -341,7 +342,7 @@ def test_plan_delete_unknown_selection_returns_empty_groups():
     assert plan == {"keys": [], "story_keys": [], "character_ids": [], "art_ids": []}
 
 
-def test_filter_delete_artifacts_removes_documents_and_catalog_rows():
+def test_filter_delete_artifacts_removes_documents_but_keeps_catalog_rows():
     remove_story = "hmr_11180100012"
     preserve_story = "hmn_11190100001"
     model_id = "l2d_11180100012"
@@ -404,9 +405,11 @@ def test_filter_delete_artifacts_removes_documents_and_catalog_rows():
     assert result_catalog["generation"] == catalog["generation"]
     assert result_catalog["source"] == catalog["source"]
     assert result_catalog["source_mode"] == catalog["source_mode"]
-    assert [row["id"] for row in result_catalog["characters"]] == ["111901000"]
-    assert [row["id"] for row in result_catalog["roster"]] == ["111901000"]
-    assert [row["key"] for row in result_catalog["stories"]] == [preserve_story]
+    # 目录行保留：角色仍有名字与头像，资源状态由索引决定，可重新下载。
+    assert [row["id"] for row in result_catalog["characters"]] == ["1300065", "111901000"]
+    assert [row["id"] for row in result_catalog["roster"]] == ["1300065", "111901000"]
+    assert [row["key"] for row in result_catalog["stories"]] == [remove_story, preserve_story]
+    # 动态模型文档已删，目录里的模型引用必须一起清掉。
     assert list(result_catalog["live2d"]) == ["l2d_11190100012"]
 
 

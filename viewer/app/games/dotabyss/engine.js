@@ -64,7 +64,7 @@ function isSceneTrigger(action) {
 export class CommandEngine {
   /**
    * @param {object} program - 命令流程序，必须含 ``commands`` 数组。
-   * @param {object} adapter - 表现适配器：``reset/stop/finish/reveal/stopVoice/execute``。
+   * @param {object} adapter - 表现适配器：``reset/stop/finish/reveal/stopVoice/restoreAudio/execute``。
    * @param {object} [options] - 时钟与回调注入。
    */
   constructor(program, adapter, {
@@ -453,6 +453,8 @@ export class CommandEngine {
         if (generation !== this.generation) return
         await this.execute(item.action, { instant: true, silent: true, time: item.time })
       }
+      if (generation !== this.generation) return
+      await this.adapter.restoreAudio?.()
       if (generation !== this.generation) return
       this.offset = clock
       this.started = this.now()

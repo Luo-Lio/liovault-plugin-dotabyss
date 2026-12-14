@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { LIVE2D_FRAME_PIXELS } from '../../viewer/app/core/playback-settings.js'
 import { familyOf, hideDrawables, MotionTracks, renderResolution, sampleChannel, shadedDrawables } from '../../viewer/app/games/dotabyss/live2d.js'
 import { buildProfiles, orderedDrawables } from '../../viewer/app/games/dotabyss/live2d-materials.js'
 import { parseCatalog, parseLive2d, parsePerformance } from '../../viewer/app/games/dotabyss/dotabyss-catalog.js'
@@ -415,16 +416,17 @@ test('renderResolution:小画布用满设备像素比', () => {
 })
 
 test('renderResolution:大画布按像素预算降采样', () => {
-  // 1080p 按 2× 会是 830 万像素，远超 220 万预算；降采样后仍略高于 1。
+  const budget = LIVE2D_FRAME_PIXELS.normal
+  // 1080p 按 2× 会是 830 万像素，超过 420 万预算；降采样后仍明显高于 1。
   const hd = renderResolution(1920, 1080, 2)
-  assert.ok(hd > 1 && hd < 1.1, `1080p 的倍率应接近 1，实际 ${hd}`)
-  assert.ok(1920 * 1080 * hd * hd <= 2_200_000 + 1)
+  assert.ok(hd > 1.4 && hd < 2, `1080p 的倍率应明显高于 1 且不超过 2，实际 ${hd}`)
+  assert.ok(1920 * 1080 * hd * hd <= budget + 1)
   // 4K 连 1× 都超预算，下限固定在 1，不再往下压。
   assert.equal(renderResolution(3840, 2160, 2), 1)
   // 预算边界：面积正好等于预算时倍率正好是 1，再大就锁定在 1。
-  assert.equal(renderResolution(Math.sqrt(2_200_000), Math.sqrt(2_200_000), 1.5), 1)
+  assert.equal(renderResolution(Math.sqrt(budget), Math.sqrt(budget), 1.5), 1)
   // 面积是预算的一半时，上限是 √2，仍低于 1.5 的设备像素比。
-  const half = renderResolution(Math.sqrt(1_100_000), Math.sqrt(1_100_000), 1.5)
+  const half = renderResolution(Math.sqrt(budget / 2), Math.sqrt(budget / 2), 1.5)
   assert.ok(Math.abs(half - Math.SQRT2) < 1e-9, `半预算应为 √2，实际 ${half}`)
 })
 

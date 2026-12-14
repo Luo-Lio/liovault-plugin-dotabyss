@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  CharacterGallery,
   DEFAULT_FACE,
   MAX_ZOOM,
   MIN_ZOOM,
@@ -196,4 +197,45 @@ test('语音:媒体错误码翻成可读原因', () => {
   assert.equal(mediaErrorText({ code: 3 }), '音频解码失败')
   assert.equal(mediaErrorText({ code: 4 }), '浏览器不支持这个音频格式')
   assert.equal(mediaErrorText(null), '未知音频错误')
+})
+
+/** @returns {object} 只够 activate 用的小画廊替身。 */
+function galleryStub() {
+  const gallery = Object.create(CharacterGallery.prototype)
+  gallery.state = { tab: 'story' }
+  gallery.panels = new Map(['art', 'voice', 'story'].map((key) => [key, {}]))
+  gallery.tabButtons = new Map(['art', 'voice', 'story'].map((key) => [key, {
+    setAttribute() {},
+    tabIndex: -1,
+  }]))
+  gallery.pauseVoice = () => {}
+  gallery.ensureVoice = () => {}
+  gallery.syncZoomUi = () => {}
+  gallery.openStory = null
+  gallery.changes = []
+  gallery.onTabChange = (tab, previous) => gallery.changes.push([tab, previous])
+  return gallery
+}
+
+test('标签:切走剧情时通知页面停播,同一标签不重复通知', () => {
+  const gallery = galleryStub()
+  gallery.activate('voice')
+  assert.equal(gallery.state.tab, 'voice')
+  assert.deepEqual(gallery.changes, [['voice', 'story']])
+  gallery.activate('voice')
+  assert.deepEqual(gallery.changes, [['voice', 'story']])
+  gallery.activate('art')
+  assert.deepEqual(gallery.changes, [['voice', 'story'], ['art', 'voice']])
+})
+
+test('标签:首次进入剧情才执行一次打开回调', () => {
+  const gallery = galleryStub()
+  gallery.state.tab = 'voice'
+  let opened = 0
+  gallery.openStory = () => { opened += 1 }
+  gallery.activate('story')
+  gallery.activate('voice')
+  gallery.activate('story')
+  assert.equal(opened, 1)
+  assert.equal(gallery.openStory, null)
 })

@@ -654,16 +654,40 @@ html.is-theming * { transition-duration: var(--pa-t-theme); }
   cursor: pointer; touch-action: manipulation;
 }
 .pa-ctrl:hover { color: var(--pa-stage-ink); border-color: var(--pa-stage-line); background: rgba(255, 255, 255, .05); }
+.pa-mosaic-ctrl { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; }
+.pa-mosaic-level { font-family: var(--pa-mono); font-size: 8px; line-height: 1; }
 .pa-ctrl:disabled { opacity: .38; cursor: not-allowed; }
 .pa-ctrl:disabled:hover { color: var(--pa-stage-muted); border-color: transparent; background: transparent; }
 .pa-ctrl[data-role="smooth"][aria-pressed="true"],
+.pa-ctrl[data-role="mosaic"][aria-pressed="true"],
 .pa-ctrl[data-role="debug"][aria-expanded="true"] {
   color: var(--pa-cyan);
   border-color: color-mix(in srgb, var(--pa-cyan) 36%, transparent);
   background: color-mix(in srgb, var(--pa-cyan) 10%, transparent);
 }
-.pa-track { flex: 1 1 auto; min-width: 40px; height: 3px; border-radius: 999px; background: var(--pa-stage-line); overflow: hidden; }
-.pa-track i { display: block; height: 100%; width: 0; background: var(--pa-magenta); transition: width 180ms ease; }
+.pa-track {
+  position: relative; flex: 1 1 auto; min-width: 40px; height: 16px;
+  display: block; border-radius: 999px; background: transparent; overflow: visible;
+  cursor: pointer; touch-action: none;
+}
+.pa-track::before {
+  content: ''; position: absolute; top: 6.5px; right: 0; left: 0; height: 3px;
+  border-radius: 999px; background: var(--pa-stage-line);
+}
+.pa-track i {
+  position: absolute; z-index: 1; top: 6.5px; left: 0; display: block; height: 3px;
+  width: 0; border-radius: 999px; background: var(--pa-magenta); transition: width 180ms ease;
+}
+.pa-track.is-dragging i { transition: none; }
+.pa-track:focus-visible { outline: 2px solid var(--pa-focus); outline-offset: 3px; }
+.pa-track[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+.pa-track[aria-disabled="true"] i { background: var(--pa-stage-muted); }
+.pa-ctrl-range {
+  width: 84px; flex: none; accent-color: var(--pa-cyan);
+  cursor: pointer; touch-action: manipulation;
+}
+.pa-ctrl-range:focus-visible { outline: 2px solid var(--pa-focus); outline-offset: 3px; }
+.pa-ctrl-range::-webkit-slider-thumb { cursor: pointer; }
 .pa-clock { flex: none; font-family: var(--pa-mono); font-size: 10.5px; color: var(--pa-stage-muted); }
 
 .pa-player:fullscreen,

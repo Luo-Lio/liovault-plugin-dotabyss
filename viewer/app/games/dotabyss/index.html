@@ -443,7 +443,7 @@
       <button class="pa-ctrl" type="button" data-role="next" aria-label="下一句">
         <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 5l5 5-5 5M14 5v10" /></svg>
       </button>
-      <span class="pa-track" aria-hidden="true"><i data-role="track"></i></span>
+      <span class="pa-track" data-role="progress" role="slider" tabindex="0" aria-label="剧情进度" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="尚未载入剧情" aria-disabled="true"><i data-role="track"></i></span>
       <span class="pa-clock" data-role="clock">— / —</span>
       <button class="pa-ctrl" type="button" data-role="stop" aria-label="停止">
         <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M6 6h8v8H6z" /></svg>
@@ -451,6 +451,11 @@
       <button class="pa-ctrl" type="button" data-role="smooth" aria-label="流畅模式" aria-pressed="false">
         <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 14.6a6.6 6.6 0 1 1 11.6 0" /><path d="M10 14.2 13.2 8.4" /><path d="M10 4.2v1.4M5.2 6.1l1 1M14.8 6.1l-1 1" /></svg>
       </button>
+      <button class="pa-ctrl pa-mosaic-ctrl" type="button" data-role="mosaic" aria-label="马赛克强度：弱码 0.5 倍，点击切换" aria-pressed="false">
+        <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M4 4h4v4H4zM12 4h4v4h-4zM8 8h4v4H8zM4 12h4v4H4zM12 12h4v4h-4z" opacity=".9" /></svg>
+        <span class="pa-mosaic-level" data-role="mosaic-level">½</span>
+      </button>
+      <input class="pa-ctrl-range" type="range" data-role="cgscale" min="0.5" max="2" step="0.05" value="1" aria-label="动态 CG 缩放" title="动态 CG 缩放" />
       <button class="pa-ctrl" type="button" data-role="debug" aria-label="指令检查器" aria-expanded="false" aria-controls="paDebug" hidden>
         <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 5.5h11M4.5 10h11M4.5 14.5h6" /></svg>
       </button>

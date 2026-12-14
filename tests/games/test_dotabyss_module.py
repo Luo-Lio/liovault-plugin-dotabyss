@@ -3147,6 +3147,28 @@ def test_build_collect_module_binds_matching_catalog(monkeypatch, tmp_path):
     assert calls["export_cache_dir"] == tmp_path / "cache"
 
 
+def test_build_collect_module_uses_parsed_document(monkeypatch, tmp_path):
+    """调用方已解析清单时不再读盘,直接用同一份对象。"""
+    from games.dotabyss import module as dotabyss_module
+
+    doc, module = _snapshot(tmp_path)
+    index = _collect_index(tmp_path, module, source_mode="official_cdn")
+    document = json.loads(index.read_text(encoding="utf-8"))
+    index.unlink()
+    monkeypatch.setattr(
+        dotabyss_module, "load_local_snapshot", lambda **kwargs: (doc, module)
+    )
+
+    built = module.build_collect_module(
+        index_path=index,
+        cache_dir=tmp_path / "cache",
+        cdn="https://cdn.invalid/",
+        document=document,
+    )
+
+    assert built is module
+
+
 def test_build_collect_module_finds_official_catalog_in_cache_subdir(
     monkeypatch, tmp_path,
 ):
@@ -3529,7 +3551,10 @@ def test_plan_delete_story_removes_tavern_episode_segments_and_their_groups(tmp_
         **{f"stories/{key}.json": b"{}" for key in [*segments, adjacent, selected_normal, prefix_similar]},
     }, plan)
     filtered_catalog = json.loads(filtered["catalog.json"])
-    assert [row["key"] for row in filtered_catalog["stories"]] == [adjacent, prefix_similar]
+    # 主目录保留剧情行：删掉的单集仍显示为未下载，可以重新下载。
+    assert [row["key"] for row in filtered_catalog["stories"]] == [
+        *segments, adjacent, selected_normal, prefix_similar,
+    ]
     assert f"stories/{adjacent}.json" in filtered
     assert f"stories/{prefix_similar}.json" in filtered
     assert not any(f"stories/{key}.json" in filtered for key in [*segments, selected_normal])
