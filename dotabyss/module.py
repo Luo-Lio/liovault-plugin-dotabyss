@@ -122,6 +122,9 @@ KNOWN_SECTIONS = frozenset({
 BUNDLE_GROUP_MARKER = "_assets_assets_project_lazyassets_"
 BUNDLE_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+\.bundle$")
 ART_FILE_RE = re.compile(r"charastand[0-9]+[a-z]?\.prefab$", re.IGNORECASE)
+#: UI 模板里的占位立绘目录：``CharaAssetDummySet`` 下的副本预制体没有 Body
+#: 图层，不是角色立绘；计划阶段就跳过，避免下载后才在导出阶段整单失败。
+PLACEHOLDER_ART_MARKER = "/charaassetdummyset/"
 #: Live2D 模型预制体：目录与文件名同为 ``l2d_<数字>``，文件名是最后一段。
 LIVE2D_FILE_RE = re.compile(r"^l2d_[0-9]+\.prefab$", re.IGNORECASE)
 LIVE2D_FOLDER_RE = re.compile(r"/l2d_[0-9]+/l2d_[0-9]+\.prefab$", re.IGNORECASE)
@@ -366,7 +369,17 @@ class DotabyssModule:
         """把剧情键展开成下载条目，并列出缺脚本的剧情。"""
         from .batch import expand_story_keys
 
-        expanded, missing = expand_story_keys(derived_root, entries, story_keys)
+        # 首次在线下载时活树里还没有剧本程序，用随包 seed 的同一集程序展开
+        # 立绘、动画与特效引用；本地程序存在时仍以本地为准。
+        seed_derived = Path(__file__).resolve().parent / "seed" / "derived"
+        expanded, missing = expand_story_keys(
+            derived_root,
+            entries,
+            story_keys,
+            fallback_derived_root=(
+                seed_derived if (seed_derived / "stories").is_dir() else None
+            ),
+        )
         scripts = {
             str(entry.get("key"))
             for entry in entries
@@ -760,7 +773,8 @@ class DotabyssModule:
             raise ValueError("DOTABYSS catalog 尚未加载")
         entries: list[PlanEntry] = []
         for key in sorted(current.key_locations):
-            if key.lower().endswith(".bundle"):
+            lowered_key = key.replace("\\", "/").lower()
+            if lowered_key.endswith(".bundle") or PLACEHOLDER_ART_MARKER in lowered_key:
                 continue
             classification = self.classify(key)
             if classification is None or classification["role"] not in PLANNABLE_ROLES:
@@ -1499,6 +1513,7 @@ class DotabyssModule:
             raise RuntimeError("DOTABYSS 增量目录不是对象")
         base_catalog = _read_catalog_document(root / "derived" / "catalog.json")
         previous = previous_catalog if isinstance(previous_catalog, Mapping) else {}
+        current_source = _generation_identity(index, self.source_mode)["source"]
 
         patch: dict[str, Any] = {}
         files: dict[str, dict[str, Any]] = {}
@@ -1596,6 +1611,17 @@ class DotabyssModule:
                 continue
             if current == payload:
                 continue
+            try:
+                existing = json.loads(target.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                existing = None
+            if _document_source_is_stale(existing, current_source):
+                files[f"derived/{relative}"] = {
+                    "data": payload,
+                    "role": "text",
+                    "replace": True,
+                }
+                continue
             digest = hashlib.sha256(payload).hexdigest()[:8]
             new_relative = f"{PurePosixPath(relative).with_suffix('')}.{digest}.json"
             roster_rows[identifier] = {
@@ -1627,13 +1653,31 @@ class DotabyssModule:
         if merged_ui and merged_ui != base_ui:
             patch["ui"] = merged_ui
 
-        # 目录补丁引用的派生文档必须一起落盘；立绘场景内容变化时已在上方标记替换，
-        # 其余文件继续只补目标不存在的路径。
+        # 目录补丁引用的派生文档必须一起落盘。已有路径只在 JSON 文档明确来自
+        # 其它资源身份时替换，避免旧代际特效等文档被永久沿用。
         for relative, payload in built.items():
             if relative == "catalog.json" or not isinstance(payload, bytes):
                 continue
             path = f"derived/{relative}"
-            if path in files or (root / path).is_file():
+            if path in files:
+                continue
+            target = root / path
+            if target.is_file():
+                if not relative.lower().endswith(".json"):
+                    continue
+                try:
+                    if target.read_bytes() == payload:
+                        continue
+                    existing = json.loads(target.read_text(encoding="utf-8"))
+                except (OSError, UnicodeError, json.JSONDecodeError):
+                    continue
+                if not _document_source_is_stale(existing, current_source):
+                    continue
+                files[path] = {
+                    "data": payload,
+                    "role": "text",
+                    "replace": True,
+                }
                 continue
             files[path] = {"data": payload, "role": "text"}
         return {"files": files, "catalog": patch}
@@ -2825,6 +2869,27 @@ def _generation_identity(index: Any, source_mode: str = SOURCE_MODE) -> dict[str
     }
 
 
+def _document_source_is_stale(
+    document: Any, current_source: Mapping[str, Any]
+) -> bool:
+    """仅在文档含完整且不同的源身份时确认其来自旧代际。"""
+    if not isinstance(document, Mapping):
+        return False
+    old_source = document.get("source")
+    if not isinstance(old_source, Mapping):
+        return False
+    fields = ("asset_version", "catalog_hash")
+    if not all(
+        isinstance(old_source.get(field), str)
+        and old_source.get(field)
+        and isinstance(current_source.get(field), str)
+        and current_source.get(field)
+        for field in fields
+    ):
+        return False
+    return any(old_source.get(field) != current_source.get(field) for field in fields)
+
+
 def _value(value: Any, key: str, default: Any = None) -> Any:
     """从映射或 dataclass 读取字段。"""
     if isinstance(value, Mapping):
@@ -3182,6 +3247,26 @@ def _filter_delete_catalog(
         and re.fullmatch(r"[0-9]{9}", row["id"])
         and row["id"].endswith("000")
     }
+    if not drop_rows and stories:
+        rows = catalog.get("stories")
+        if isinstance(rows, list):
+            kept: list[Any] = []
+            for row in rows:
+                key = row.get("key") if isinstance(row, Mapping) else None
+                if isinstance(key, str) and any(
+                    _same_delete_story(key, selected) for selected in stories
+                ):
+                    updated = dict(row)
+                    updated["playable"] = False
+                    blockers = updated.get("blockers")
+                    blockers = list(blockers) if isinstance(blockers, list) else []
+                    if "已删除，可重新下载" not in blockers:
+                        blockers.append("已删除，可重新下载")
+                    updated["blockers"] = blockers
+                    kept.append(updated)
+                else:
+                    kept.append(row)
+            catalog["stories"] = kept
     for field in ("stories", "characters", "roster") if drop_rows else ():
         rows = catalog.get(field)
         if not isinstance(rows, list):

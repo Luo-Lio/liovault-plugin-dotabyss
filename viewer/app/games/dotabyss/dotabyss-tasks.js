@@ -138,6 +138,7 @@ export function taskTitle(task, context = {}) {
   if (scope.action === 'install') return '下载并安装'
   if (scope.action === 'import') return '导入资源包'
   if (scope.action === 'refresh_index') return '更新下载清单'
+  if (scope.action === 'repair') return '修复资源'
   if (scope.action === 'delete') {
     const characterIds = strings(scope.delete_characters)
     if (characterIds.length === 1) {

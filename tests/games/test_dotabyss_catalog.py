@@ -639,6 +639,18 @@ def test_plan_dependencies_expands_bundle_dependency_closure(tmp_path):
     assert plan.entries[0].closure_issues == []
 
 
+def test_plan_dependencies_skips_chara_asset_dummy_placeholders(tmp_path):
+    """UI 模板占位立绘不进下载计划：预制体没有 Body 图层，导出必然失败。"""
+    dummy = (
+        "Assets/Project/LazyAssets/General/UI/CommonUI/Untouched/CopyTemplate/"
+        "CharaAssetDummySet/MainCopy/CharaStand199901000X.prefab"
+    )
+    raw, _layout, _names = build_catalog(asset_key=dummy)
+    module, _bundle_dir = _load_module(tmp_path=tmp_path, catalog_raw=raw)
+
+    assert module.plan_dependencies(module.catalog).entries == []
+
+
 def test_plan_dependencies_reports_missing_dependency_cycle_and_unsafe_bundle(tmp_path):
     """缺依赖、环和危险 bundle 名都必须让条目带 closure issue。"""
     md5 = hashlib.md5(b"synthetic-bundle").hexdigest()

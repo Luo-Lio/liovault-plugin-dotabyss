@@ -1497,6 +1497,66 @@ def _write_base_catalog(root, stories, roster):
     )
 
 
+@pytest.mark.parametrize(
+    ("old_document", "replace_expected"),
+    [
+        (
+            {"source": {"asset_version": "122", "catalog_hash": "b" * 64}},
+            True,
+        ),
+        (
+            {"source": {"asset_version": "123", "catalog_hash": "a" * 64}},
+            False,
+        ),
+        ({"format": "dotabyss-effect"}, False),
+    ],
+    ids=["old-source", "same-source", "no-source"],
+)
+def test_build_overlay_artifacts_replaces_json_only_for_stale_source(
+    tmp_path, old_document, replace_expected
+):
+    module = _custom_module(tmp_path, _tables())
+    root = tmp_path / "dotabyss"
+    current_source = {"asset_version": "123", "catalog_hash": "a" * 64}
+    _write_base_catalog(root, stories=[], roster=[])
+    index = GenerationIndex(
+        schema=1,
+        game="dotabyss",
+        generation="g0030",
+        source=SourceRef(**current_source),
+        entries=[],
+    )
+    relative = "effects/test-effect.json"
+    payload = json.dumps({"source": current_source, "layers": []}).encode()
+    built_catalog = {
+        "schema": 1,
+        "game": "dotabyss",
+        "generation": "g0030",
+        "source": current_source,
+        "source_mode": "offline_snapshot",
+        "stories": [],
+        "characters": [],
+        "roster": [],
+        "ui": None,
+        "live2d": {},
+    }
+    module.build_derived = lambda *_args, **_kwargs: {
+        "catalog.json": json.dumps(built_catalog).encode(),
+        relative: payload,
+    }
+    target = root / "derived" / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(old_document), encoding="utf-8")
+
+    result = module.build_overlay_artifacts(index, root, chapters=[])
+
+    artifact = result["files"].get(f"derived/{relative}")
+    assert (artifact is not None) is replace_expected
+    if replace_expected:
+        assert artifact["replace"] is True
+        assert artifact["data"] == payload
+
+
 def test_build_overlay_artifacts_writes_program_and_story_patch(tmp_path):
     """增量产物只带本次章节程序与目录行，不重写整份派生目录。"""
     second_key = "men_10010010002"

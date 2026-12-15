@@ -209,3 +209,49 @@ def test_expand_story_keys_keeps_missing_story_keys_and_reports_bad_programs(tmp
 
     assert selected == ["hmn_bad", "hmr_missing", "hmr_shape"]
     assert missing == ["hmn_bad", "hmr_missing", "hmr_shape"]
+
+
+def test_expand_story_keys_falls_back_to_seed_program_for_references(tmp_path):
+    """首次在线下载没有本地程序时，用 seed 程序展开立绘与动画引用。"""
+    story_key = "hmn_10110100001"
+    fallback = tmp_path / "seed" / "derived"
+    (fallback / "stories").mkdir(parents=True)
+    (fallback / "stories" / f"{story_key}.json").write_text(json.dumps({
+        "commands": [{"op": "charaload", "args": ["chara_1", "101101000G"]}],
+        "actors": {
+            "chara_1": {"resource_key": "Assets/Stand/CharaStand101101000G.prefab"},
+        },
+    }), encoding="utf-8")
+    entries = [
+        {"key": story_key, "kind": "story", "section": "story-script", "role": "text"},
+        {
+            "key": "Assets/Stand/CharaStand101101000G.prefab",
+            "kind": "charastand",
+            "group": "CharaStand101101000G",
+        },
+    ]
+
+    selected, missing = expand_story_keys(
+        tmp_path / "live", entries, [story_key], fallback_derived_root=fallback
+    )
+
+    assert missing == []
+    assert "Assets/Stand/CharaStand101101000G.prefab" in selected
+
+
+def test_expand_story_keys_without_any_program_keeps_script_only(tmp_path):
+    """本地与 seed 都没有程序时只保留脚本键，并如实报告缺程序。"""
+    story_key = "hmn_10110100002"
+    entries = [
+        {"key": story_key, "kind": "story", "section": "story-script", "role": "text"},
+    ]
+
+    selected, missing = expand_story_keys(
+        tmp_path / "live",
+        entries,
+        [story_key],
+        fallback_derived_root=tmp_path / "empty-seed",
+    )
+
+    assert selected == [story_key]
+    assert missing == [story_key]

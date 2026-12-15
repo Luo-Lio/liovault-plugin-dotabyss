@@ -413,6 +413,69 @@ def test_filter_delete_artifacts_removes_documents_but_keeps_catalog_rows():
     assert list(result_catalog["live2d"]) == ["l2d_11190100012"]
 
 
+@pytest.mark.parametrize(
+    ("selection", "expected_deleted"),
+    [
+        ("story", {"hmn_11180100001"}),
+        ("character", {"hmn_11180100001", "hmn_11180100002"}),
+    ],
+    ids=["single-story", "whole-character"],
+)
+def test_filter_delete_artifacts_marks_deleted_stories_unplayable(
+    tmp_path, selection, expected_deleted
+):
+    same_character = ["hmn_11180100001", "hmn_11180100002"]
+    other_story = "hmn_11190100001"
+    rows = [
+        {
+            **_story_row(key, "1300065"),
+            "playable": True,
+            "blockers": [],
+        }
+        for key in same_character
+    ] + [{
+        **_story_row(other_story, "111901000"),
+        "playable": True,
+        "blockers": [],
+    }]
+    catalog = {
+        "characters": [{"id": "1300065"}, {"id": "111901000"}],
+        "roster": [
+            {"id": "1300065", "art_id": "111801000"},
+            {"id": "111901000", "art_id": "111901000"},
+        ],
+        "stories": rows,
+    }
+    if selection == "story":
+        plan = DotabyssModule.plan_delete(
+            [], [same_character[0]], _index([]), catalog, None,
+            generation_root=tmp_path,
+        )
+    else:
+        plan = DotabyssModule.plan_delete(
+            ["1300065"], [], _index([]), catalog, None,
+            generation_root=tmp_path,
+        )
+    assert set(plan["story_keys"]) == expected_deleted
+    payloads = {
+        "catalog.json": json.dumps(catalog).encode(),
+        **{f"stories/{row['key']}.json": b"{}" for row in rows},
+    }
+
+    filtered = DotabyssModule.filter_delete_artifacts(payloads, plan)
+    result_rows = {
+        row["key"]: row for row in json.loads(filtered["catalog.json"])["stories"]
+    }
+
+    for key in expected_deleted:
+        assert f"stories/{key}.json" not in filtered
+        assert result_rows[key]["playable"] is False
+        assert "已删除，可重新下载" in result_rows[key]["blockers"]
+    for key in set(result_rows) - expected_deleted:
+        assert result_rows[key] == next(row for row in rows if row["key"] == key)
+        assert f"stories/{key}.json" in filtered
+
+
 def test_filter_delete_overlay_filters_keys_and_directory_patch_and_returns_none_when_empty():
     document = {
         "schema": 1,

@@ -140,12 +140,16 @@ let taskRefreshPromise = null
 let taskSnapshot = []
 /** 本页发起的下载任务；每个成功任务完成后刷新增量观看目录。 */
 const pendingViewTasks = new Set()
+const pendingDeleteTasks = new Set()
+const pendingRepairTasks = new Set()
 let viewTaskPollTimer = null
 let viewReloadTimer = null
 let catalogRefreshCheckTimer = null
 let catalogRefreshPromise = null
 let catalogRefreshAgain = false
 let pendingCatalogRefresh = false
+let pendingDeleteGenerationCheck = false
+let pendingRepairReload = false
 let taskSettingsRequest = 0
 let taskSettingsBusy = false
 let taskRetentionSavedValue = '7'
@@ -230,6 +234,48 @@ const AUDIO_MISSING_PREFIXES = Object.freeze(['语音:', 'BGM:', '背景语音:'
 /** @param {string} item - 缺失素材说明。 @returns {boolean} 是否为音频素材。 */
 function isAudioMissing(item) {
   return AUDIO_MISSING_PREFIXES.some((prefix) => item.startsWith(prefix))
+}
+
+/** @param {object} story - 剧情行。 @returns {object} 单集下载入口状态。 */
+function episodeDownloadState(story) {
+  const key = typeof story?.key === 'string' ? story.key : ''
+  const missing = Array.isArray(story?.missing) ? story.missing : []
+  const blockers = Array.isArray(story?.blockers) ? story.blockers : []
+  const playable = Boolean(story?.playable)
+  const complete = playable && missing.length === 0
+  const audioOnly = playable && blockers.length === 0 && missing.length > 0 && missing.every(isAudioMissing)
+  const title = complete
+    ? '本集已下载'
+    : (audioOnly
+      ? '补全本集音频'
+      : (blockers.length ? '下载本集剧情素材：' + blockers.join('；') : '下载本集剧情素材'))
+  const action = complete ? '本集已下载：' : (audioOnly ? '补全' : '下载')
+  return {
+    hidden: !key,
+    disabled: complete,
+    title,
+    ariaLabel: action + '「' + (story?.title || '本集剧情') + '」' + (audioOnly ? '的音频' : '的剧情素材'),
+  }
+}
+
+/** @param {object[]} stories - 当前章节或角色剧情行。 @returns {string[]} 需补全的唯一剧情键。 */
+function storyCompletionKeys(stories) {
+  const keys = new Set()
+  for (const story of Array.isArray(stories) ? stories : []) {
+    const key = typeof story?.key === 'string' ? story.key : ''
+    const missing = Array.isArray(story?.missing) ? story.missing : []
+    const blockers = Array.isArray(story?.blockers) ? story.blockers : []
+    if (key && (!story.playable || missing.length > 0 || blockers.length > 0)) keys.add(key)
+  }
+  return [...keys].sort()
+}
+
+/** @param {object|null} overlay - 最新增量观看清单。 @param {string|null} activeGeneration - 最新活动代际。 @param {string} generation - 页面代际。 @returns {boolean} 是否必须整页重载。 */
+function deleteGenerationChanged(overlay, activeGeneration, generation) {
+  return Boolean(
+    (overlay?.generation && overlay.generation !== generation)
+    || (activeGeneration && activeGeneration !== generation),
+  )
 }
 
 /** @param {HTMLElement} node - 容器。 @param {string} message - 空态文本。 @returns {void} */
@@ -360,6 +406,35 @@ dom.deleteCharacter.setAttribute('aria-haspopup', 'dialog')
 dom.deleteCharacter.setAttribute('aria-controls', 'paDeleteSheet')
 dom.deleteCharacter.setAttribute('aria-expanded', 'false')
 dom.detailFav.before(dom.deleteCharacter)
+
+function storyMaintenanceButton(label, title, ariaLabel) {
+  const button = el('button', 'pa-story-maintenance-button', label)
+  button.type = 'button'
+  button.title = title
+  button.setAttribute('aria-label', ariaLabel)
+  button.hidden = true
+  return button
+}
+
+dom.chapterComplete = storyMaintenanceButton(
+  '补全资源', '补全缺失素材并修复旧代际派生文档', '补全当前章节缺失的剧情资源',
+)
+dom.chapterRepair = storyMaintenanceButton(
+  '修复资源', '把已下载资源的代际身份修复为当前代际', '修复已下载剧情资源的代际身份',
+)
+dom.chapterDownload.after(dom.chapterComplete, dom.chapterRepair)
+dom.detailStoryMaintenance = el('div', 'pa-story-maintenance')
+dom.detailStoryMaintenance.hidden = true
+dom.detailStoryMaintenance.setAttribute('role', 'group')
+dom.detailStoryMaintenance.setAttribute('aria-label', '角色剧情资源操作')
+dom.detailComplete = storyMaintenanceButton(
+  '补全资源', '补全缺失素材并修复旧代际派生文档', '补全当前角色缺失的剧情资源',
+)
+dom.detailRepair = storyMaintenanceButton(
+  '修复资源', '把已下载资源的代际身份修复为当前代际', '修复已下载剧情资源的代际身份',
+)
+dom.detailStoryMaintenance.append(dom.detailComplete, dom.detailRepair)
+dom.dlStoryMenu.after(dom.detailStoryMaintenance)
 
 dom.deleteScrim = el('div', 'pa-sheet-scrim')
 dom.deleteScrim.id = 'paDeleteScrim'
@@ -1663,6 +1738,17 @@ function episodeRow(story, index, active, unit = 'EP', { cover = '' } = {}) {
     button.append(el('span', 'pa-ep-no', unit + ' ' + pad2(index + 1)))
   }
   button.append(body, state)
+  const download = el('button', 'pa-ep-download-story')
+  download.type = 'button'
+  download.dataset.paDownloadStory = 'true'
+  download.dataset.storyKey = String(story.key || '')
+  download.dataset.storyTitle = String(story.title || '本集剧情')
+  const downloadState = episodeDownloadState(story)
+  download.hidden = !isLocal || downloadState.hidden
+  download.disabled = downloadState.disabled
+  download.title = downloadState.title
+  download.setAttribute('aria-label', downloadState.ariaLabel)
+  download.append(downloadIcon())
   const remove = el('button', 'pa-ep-delete')
   remove.type = 'button'
   remove.dataset.paDeleteStory = 'true'
@@ -1676,9 +1762,26 @@ function episodeRow(story, index, active, unit = 'EP', { cover = '' } = {}) {
   remove.setAttribute('aria-expanded', 'false')
   remove.append(deleteIcon())
   row.dataset.hasDelete = String(!remove.hidden)
-  row.append(button, remove)
+  row.dataset.hasDownload = String(!download.hidden)
+  row.append(button, download, remove)
   item.append(row)
   return item
+}
+
+/** @returns {SVGElement} 单集下载按钮使用的图标。 */
+function downloadIcon() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 20 20')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '1.5')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  arrow.setAttribute('d', 'M10 3.5v9m0 0 3.5-3.5M10 12.5 6.5 9M4 14.5v2h12v-2')
+  svg.append(arrow)
+  return svg
 }
 
 /** @returns {SVGElement} 单集删除按钮使用的图标。 */
@@ -1814,6 +1917,8 @@ function renderEpisodes(chapter, active) {
   const label = (side ? 'SIDE ' : 'CH ') + pad2(storyState.chapter + 1)
   const hasStoryKey = chapter.stories.some((story) => story.key)
   dom.chapterDownload.hidden = !isLocal || !hasStoryKey || chapter.playable >= chapter.stories.length
+  dom.chapterComplete.hidden = !isLocal
+  dom.chapterRepair.hidden = !isLocal
   dom.storyEpHead.textContent = label + ' · ' + (chapter.title || '未命名章节')
   dom.storyEpSub.textContent = `${chapter.stories.length} 集 · 可播放 ${chapter.playable}`
   dom.storyEpCount.textContent = chapter.stories.length + ' 集'
@@ -1855,6 +1960,8 @@ function renderStory() {
     dom.storyEpSub.textContent = '没有章节'
     dom.storyEpCount.textContent = '—'
     dom.chapterDownload.hidden = true
+    dom.chapterComplete.hidden = true
+    dom.chapterRepair.hidden = true
     dom.chapterFoot.textContent = '共 0 章'
     renderPagination(dom.chapterPagination, { page: 1, totalPages: 1 }, moveChapterPage)
     renderPagination(dom.storyEpPagination, { page: 1, totalPages: 1 }, moveEpisodePage)
@@ -2387,6 +2494,7 @@ function setDetailHeader(character, index) {
 /** @param {object} character - 角色。 @returns {void} */
 function updateDetailDownloads(character) {
   syncDeleteAvailability()
+  syncStoryMaintenanceAvailability()
   const id = String(character.id)
   const groups = batchGroups[id] || { sprites: [], voice: [] }
   const stories = storyGroups[id] || { story: [], r18: [] }
@@ -2516,6 +2624,7 @@ function buildCharacterStory(character, index, panel) {
   }
   list.addEventListener('click', (event) => {
     if (handleEpisodeDeleteClick(event)) return
+    if (handleEpisodeDownloadClick(event)) return
     const button = event.target.closest('[data-episode]')
     if (!button) return
     const storyIndex = Number(button.dataset.episode)
@@ -2697,11 +2806,14 @@ function viewTaskPayload(payload) {
 async function submitTask(payload, label) {
   if (!isLocal) return
   const deleting = payload?.action === 'delete'
+  const repairing = payload?.action === 'repair'
   try {
     const taskId = await startTask(viewTaskPayload(payload))
-    trackViewTask(taskId)
+    trackViewTask(taskId, deleting ? 'delete' : (repairing ? 'repair' : ''))
     openTasks()
-    showToast(deleting ? '已提交删除' + label + '。' : '已提交' + label + '下载。')
+    showToast(deleting
+      ? '已提交删除' + label + '。'
+      : (repairing ? '已提交' + label + '任务。' : '已提交' + label + '下载。'))
     return true
   } catch (error) {
     const message = errorMessage(error)
@@ -2709,12 +2821,51 @@ async function submitTask(payload, label) {
       openTasks()
       showToast(deleting
         ? '相同范围的删除任务已在任务队列中，可在任务面板查看。'
-        : '相同范围的下载已在任务队列中，可在任务面板查看。')
+        : (repairing
+          ? '相同范围的修复任务已在任务队列中，可在任务面板查看。'
+          : '相同范围的下载已在任务队列中，可在任务面板查看。'))
       return true
     }
     showToast('提交失败：' + message)
     return false
   }
+}
+
+/** @param {string} key - 剧情键。 @param {string} title - 剧情标题。 @returns {Promise<boolean>} 是否提交成功。 */
+async function downloadStory(key, title) {
+  if (!isLocal || !key) return false
+  return submitTask({
+    game: GAME,
+    story_keys: [key],
+    limit: 0,
+    quality: 'all',
+    layer: 'all',
+    allow_version_change: true,
+  }, '剧情 · ' + (title || '本集剧情'))
+}
+
+/** @param {object[]} stories - 当前页面剧情行。 @returns {Promise<boolean>} 是否提交成功。 */
+async function completeStoryResources(stories) {
+  if (!isLocal) return false
+  const keys = storyCompletionKeys(stories)
+  if (!keys.length) {
+    showToast('本页剧情资源已完整')
+    return false
+  }
+  return submitTask({
+    game: GAME,
+    story_keys: keys,
+    limit: 0,
+    quality: 'all',
+    layer: 'all',
+    allow_version_change: true,
+  }, '补全剧情资源')
+}
+
+/** @returns {Promise<boolean>} 是否提交成功。 */
+async function repairStoryResources() {
+  if (!isLocal) return false
+  return submitTask({ game: GAME, action: 'repair' }, '修复剧情资源')
 }
 
 /**
@@ -2779,6 +2930,30 @@ function syncDeleteAvailability() {
     const row = button.closest('.pa-ep-row')
     if (row) row.dataset.hasDelete = String(!button.hidden)
   }
+  for (const button of document.querySelectorAll('[data-pa-download-story]')) {
+    button.hidden = !isLocal || !button.dataset.storyKey
+    const row = button.closest('.pa-ep-row')
+    if (row) row.dataset.hasDownload = String(!button.hidden)
+  }
+}
+
+/** @returns {void} 按本机会话权限更新剧情维护入口。 */
+function syncStoryMaintenanceAvailability() {
+  for (const button of [dom.chapterComplete, dom.chapterRepair, dom.detailComplete, dom.detailRepair]) {
+    if (button) button.hidden = !isLocal
+  }
+  if (dom.detailStoryMaintenance) dom.detailStoryMaintenance.hidden = !isLocal
+}
+
+/** @param {Event} event - 单集列表的点击事件。 @returns {boolean} 是否为下载按钮点击。 */
+function handleEpisodeDownloadClick(event) {
+  const button = event.target.closest('[data-pa-download-story]')
+  if (!button) return false
+  event.preventDefault()
+  event.stopPropagation()
+  if (!isLocal || button.disabled || !button.dataset.storyKey) return true
+  void downloadStory(button.dataset.storyKey, button.dataset.storyTitle)
+  return true
 }
 
 /** @param {object} target - 单个待删除角色或单集。 @param {HTMLElement} trigger - 打开弹层的按钮。 @returns {void} */
@@ -3145,9 +3320,12 @@ function startViewTaskPoll() {
  * @param {string|undefined} taskId - `startTask` 返回的任务 id。
  * @returns {void}
  */
-function trackViewTask(taskId) {
+function trackViewTask(taskId, kind = '') {
   if (taskId === undefined || taskId === null || taskId === '') return
-  pendingViewTasks.add(String(taskId))
+  const id = String(taskId)
+  pendingViewTasks.add(id)
+  if (kind === 'delete') pendingDeleteTasks.add(id)
+  if (kind === 'repair') pendingRepairTasks.add(id)
   startViewTaskPoll()
   void refreshTasks()
 }
@@ -3191,6 +3369,11 @@ function deferCatalogRefresh() {
 
 /** @returns {void} 请求一次目录软刷新；同一轮完成任务共用一个防抖定时器。 */
 function requestCatalogRefresh() {
+  if (pendingRepairReload) {
+    pendingRepairReload = false
+    window.location.reload()
+    return
+  }
   if (isViewPlayerBusy()) {
     deferCatalogRefresh()
     return
@@ -3280,6 +3463,27 @@ async function refreshCatalogFromOverlay() {
   const previousEntries = library.index.entries
   const previousOverlay = library.overlay
   try {
+    if (pendingDeleteGenerationCheck) {
+      let latestOverlay = null
+      let activeGeneration = ''
+      try {
+        latestOverlay = await fetchJson(derivedBase(library.root, library.generation) + '/view/overlay.json')
+      } catch {
+        latestOverlay = null
+      }
+      try {
+        const manifest = parseManifest(await fetchJson(library.root.replace(/\/$/u, '') + '/manifest.json'))
+        activeGeneration = findDotabyssGeneration(manifest)?.generation || ''
+      } catch {
+        activeGeneration = ''
+      }
+      if (deleteGenerationChanged(latestOverlay, activeGeneration, library.generation)) {
+        pendingDeleteGenerationCheck = false
+        window.location.reload()
+        return
+      }
+      pendingDeleteGenerationCheck = false
+    }
     const overlay = await loadDotabyssOverlay({
       libraryRoot: library.root,
       generation: library.generation,
@@ -3348,12 +3552,28 @@ function checkViewReload(tasks) {
     .filter((task) => task && task.id !== undefined && task.id !== null)
     .map((task) => [String(task.id), task]))
   let completed = false
+  let deletionCompleted = false
+  let repairCompleted = false
   for (const id of progress.finished) {
     const task = byId.get(id)
+    const deleting = pendingDeleteTasks.has(id)
+    const repairing = pendingRepairTasks.has(id)
     pendingViewTasks.delete(id)
-    if (task?.state === 'done') completed = true
+    pendingDeleteTasks.delete(id)
+    pendingRepairTasks.delete(id)
+    if (task?.state === 'done') {
+      completed = true
+      if (deleting) deletionCompleted = true
+      if (repairing) repairCompleted = true
+    }
   }
   if (!pendingViewTasks.size) stopViewTaskPoll()
+  if (deletionCompleted) pendingDeleteGenerationCheck = true
+  if (repairCompleted) pendingRepairReload = true
+  if (repairCompleted) {
+    requestCatalogRefresh()
+    return
+  }
   if (completed) requestCatalogRefresh()
 }
 
@@ -4009,6 +4229,9 @@ function failBoot(error) {
   dom.storyEpHead.textContent = '不可用'
   dom.storyEpSub.textContent = '剧情目录不可用'
   dom.storyEpCount.textContent = '—'
+  dom.chapterDownload.hidden = true
+  dom.chapterComplete.hidden = true
+  dom.chapterRepair.hidden = true
   renderEmpty(dom.chapterList, '剧情目录不可用：' + message)
   renderEmpty(dom.storyEpList, '剧情目录不可用。')
   renderEmptyBlock(dom.storyPlayerHost, '没有可播放的剧情目录。')
@@ -4104,8 +4327,19 @@ dom.chapterDownload.addEventListener('click', () => {
   if (!keys.length) return
   void submitTask({ game: GAME, limit: 0, quality: 'all', layer: 'all', allow_version_change: true, story_keys: keys }, '剧情 · ' + (chapter.title || '本章'))
 })
+dom.chapterComplete.addEventListener('click', () => {
+  const chapter = currentChapters()[storyState.chapter]
+  void completeStoryResources(chapter?.stories)
+})
+dom.chapterRepair.addEventListener('click', () => { void repairStoryResources() })
+dom.detailComplete.addEventListener('click', () => {
+  const character = archive?.characters.find((item) => String(item.id) === detailId)
+  void completeStoryResources(character?.stories)
+})
+dom.detailRepair.addEventListener('click', () => { void repairStoryResources() })
 dom.storyEpList.addEventListener('click', (event) => {
   if (handleEpisodeDeleteClick(event)) return
+  if (handleEpisodeDownloadClick(event)) return
   const button = event.target.closest('[data-episode]')
   if (!button) return
   selectEpisode(Number(button.dataset.episode))
@@ -4304,6 +4538,7 @@ const sessionReady = readSessionLocal().then((local) => {
   isLocal = local
   document.documentElement.dataset.remote = local ? '0' : '1'
   syncDeleteAvailability()
+  syncStoryMaintenanceAvailability()
   if (local) {
     updateDock = mountGameUpdateDock({
       game: GAME,

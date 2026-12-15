@@ -156,10 +156,24 @@ def _program_references(
     return resource_keys, asset_paths, models, effects, portraits, backgrounds
 
 
+def _read_story_program(derived_root: Path, story_key: str) -> Mapping[str, Any] | None:
+    """读取单集派生程序;缺失、坏 JSON 或非对象时返回 None。"""
+    try:
+        path = derived_root / "stories" / f"{story_key}.json"
+        if not path.is_file():
+            return None
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return None
+    return document if isinstance(document, Mapping) else None
+
+
 def expand_story_keys(
     derived_root: Path,
     manifest_entries: list[dict[str, Any]],
     story_keys: Iterable[str],
+    *,
+    fallback_derived_root: Path | None = None,
 ) -> tuple[list[str], list[str]]:
     """把剧情键展开为脚本、引用素材与清单依赖。
 
@@ -170,6 +184,8 @@ def expand_story_keys(
         derived_root: 游戏活树中的 ``derived`` 目录。
         manifest_entries: 下载清单的条目列表。
         story_keys: 需要采集的剧情键。
+        fallback_derived_root: 本地程序缺失时改读的派生目录（插件 seed 快照）。
+            首次在线下载时活树里还没有剧本程序，靠它展开本集引用的立绘与动画。
 
     Returns:
         tuple[list[str], list[str]]: 排序去重的清单条目 key,以及派生程序缺失或
@@ -258,16 +274,11 @@ def expand_story_keys(
             entry for entry in group_to_entries.get(story_key + "_bgv", ())
             if entry.get("kind") == "bgv"
         )
-        try:
-            program_path = Path(derived_root) / "stories" / f"{story_key}.json"
-            if not program_path.is_file():
-                missing.add(story_key)
-                continue
-            document = json.loads(program_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, ValueError, TypeError):
-            missing.add(story_key)
-            continue
-        if not isinstance(document, Mapping):
+        document = _read_story_program(Path(derived_root), story_key)
+        if document is None and fallback_derived_root is not None:
+            # 首次下载时活树里还没有程序，但 seed 快照里有同一集的引用关系。
+            document = _read_story_program(Path(fallback_derived_root), story_key)
+        if document is None:
             missing.add(story_key)
             continue
 

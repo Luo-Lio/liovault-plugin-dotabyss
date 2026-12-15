@@ -89,6 +89,7 @@ test('taskTitle:唯一角色或章节显示名称,多目标任务只保留类型
   assert.equal(taskTitle({ scope: { kinds: ['voice'], groups: ['outv_100401000', 'outv_100402000'] } }, { archive }), '语音')
   assert.equal(taskTitle({ scope: { kinds: ['charastand'], groups: ['unknown-group'] } }, { archive }), '立绘')
   assert.equal(taskTitle({ scope: { kinds: ['voice'], groups: ['unknown100401000group'] } }, { archive }), '语音')
+  assert.equal(taskTitle({ scope: { game: 'dotabyss', action: 'repair' } }, { archive }), '修复资源')
 })
 
 test('taskRangeText:下载任务隐藏技术组名,更新与清单保留范围', () => {

@@ -63,6 +63,14 @@ test('剧情:当前章节可按需下载未完成的剧情素材', () => {
   assert.match(js, /dom\.chapterDownload\.hidden = !isLocal \|\| !hasStoryKey \|\| chapter\.playable >= chapter\.stories\.length/u)
   assert.match(js, /dom\.chapterDownload\.hidden = true/u)
   assert.match(js, /allow_version_change: true, story_keys: keys \}, '剧情 · ' \+ \(chapter\.title \|\| '本章'\)/u)
+  assert.match(js, /dom\.storyEpList\.addEventListener\('click',[\s\S]{0,180}?handleEpisodeDownloadClick\(event\)/u)
+  assert.match(js, /list\.addEventListener\('click',[\s\S]{0,180}?handleEpisodeDownloadClick\(event\)/u)
+  assert.match(js, /row\.append\(button, download, remove\)/u)
+  assert.match(js, /download\.hidden = !isLocal \|\| downloadState\.hidden/u)
+  assert.match(js, /download\.disabled = downloadState\.disabled/u)
+  assert.match(js, /download\.setAttribute\('aria-label', downloadState\.ariaLabel\)/u)
+  assert.match(css, /\.pa-ep-download-story:focus-visible/u)
+  assert.match(css, /\.pa-ep-download-story:disabled/u)
 })
 
 test('剧情:进入角色剧情标签不默认起播,切走时停掉播放器', () => {
@@ -151,7 +159,8 @@ test('删除资源:入口存在且非本机不可用', () => {
   assert.match(js, /dom\.deleteSheet\.hidden = true/u)
   assert.match(js, /remove\.dataset\.paDeleteStory = 'true'/u)
   assert.match(js, /remove\.hidden = !isLocal \|\| !story\.key/u)
-  assert.match(css, /\.pa-ep-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+28px/u)
+  assert.match(css, /\.pa-ep-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+28px\s+28px/u)
+  assert.match(css, /data-has-download="false"\]\[data-has-delete="false"/u)
   assert.match(css, /\.pa-ep-delete:focus-visible/u)
 
   const characterButton = { hidden: false }
@@ -161,7 +170,9 @@ test('删除资源:入口存在且非本机不可用', () => {
     closest: () => row,
   }
   const row = { dataset: {} }
-  const document = { querySelectorAll: () => [storyButton] }
+  const document = {
+    querySelectorAll: (selector) => selector === '[data-pa-delete-story]' ? [storyButton] : [],
+  }
   const { syncDeleteAvailability } = extractLocalFunctions(['syncDeleteAvailability'], {
     dom: { deleteCharacter: characterButton },
     document,
@@ -171,6 +182,84 @@ test('删除资源:入口存在且非本机不可用', () => {
   assert.equal(characterButton.hidden, true)
   assert.equal(storyButton.hidden, true)
   assert.equal(row.dataset.hasDelete, 'false')
+})
+
+test('单集下载:状态区分已下载、仅缺音频、受阻与无 key', () => {
+  const { episodeDownloadState, isAudioMissing } = extractLocalFunctions(
+    ['episodeDownloadState', 'isAudioMissing'],
+    { AUDIO_MISSING_PREFIXES: ['语音:', 'BGM:', '背景语音:', '音效:'] },
+  )
+  const done = episodeDownloadState({ key: 'hmn_1', title: '已完成', playable: true, missing: [], blockers: [] })
+  assert.equal(done.hidden, false)
+  assert.equal(done.disabled, true)
+  assert.equal(done.title, '本集已下载')
+
+  const audio = episodeDownloadState({ key: 'hmn_2', title: '缺音频', playable: true, missing: ['语音: voice.ogg'], blockers: [] })
+  assert.equal(audio.disabled, false)
+  assert.equal(audio.title, '补全本集音频')
+
+  const blocked = episodeDownloadState({ key: 'hmn_3', title: '受阻', playable: false, missing: [], blockers: ['缺少剧情脚本'] })
+  assert.equal(blocked.disabled, false)
+  assert.equal(blocked.title, '下载本集剧情素材：缺少剧情脚本')
+  assert.match(blocked.ariaLabel, /下载「受阻」的剧情素材/u)
+
+  const noKey = episodeDownloadState({ title: '无键', playable: false, missing: [], blockers: [] })
+  assert.equal(noKey.hidden, true)
+  assert.equal(noKey.disabled, false)
+  assert.equal(isAudioMissing('BGM: theme.ogg'), true)
+})
+
+test('剧情资源入口:单集下载、补全与修复提交各自精确 payload', async () => {
+  const submissions = []
+  const toasts = []
+  const { downloadStory, completeStoryResources, repairStoryResources } = extractLocalFunctions(
+    ['downloadStory', 'storyCompletionKeys', 'isAudioMissing', 'completeStoryResources', 'repairStoryResources'],
+    {
+      isLocal: true,
+      GAME: 'dotabyss',
+      showToast: (message) => toasts.push(message),
+      submitTask: async (...args) => { submissions.push(args); return true },
+    },
+  )
+
+  assert.equal(await downloadStory('hmn_1', '单集甲'), true)
+  assert.equal(await completeStoryResources([
+    { key: 'hmn_2', playable: false, missing: [], blockers: [] },
+    { key: 'hmn_2', playable: true, missing: ['语音: voice.ogg'], blockers: [] },
+    { key: 'hmn_3', playable: true, missing: [], blockers: [] },
+    { playable: false, missing: ['素材'], blockers: [] },
+  ]), true)
+  assert.equal(await completeStoryResources([{ key: 'hmn_3', playable: true, missing: [], blockers: [] }]), false)
+  assert.equal(await repairStoryResources(), true)
+  assert.deepEqual(JSON.parse(JSON.stringify(submissions)), [
+    [{
+      game: 'dotabyss', story_keys: ['hmn_1'], limit: 0, quality: 'all', layer: 'all', allow_version_change: true,
+    }, '剧情 · 单集甲'],
+    [{
+      game: 'dotabyss', story_keys: ['hmn_2'], limit: 0, quality: 'all', layer: 'all', allow_version_change: true,
+    }, '补全剧情资源'],
+    [{ game: 'dotabyss', action: 'repair' }, '修复剧情资源'],
+  ])
+  assert.deepEqual(toasts, ['本页剧情资源已完整'])
+  assert.match(js, /把已下载资源的代际身份修复为当前代际/u)
+  const { viewTaskPayload } = extractLocalFunctions(['viewTaskPayload'])
+  const repairPayload = { game: 'dotabyss', action: 'repair' }
+  assert.equal(viewTaskPayload(repairPayload), repairPayload)
+
+  const tracked = []
+  let startedPayload = null
+  const { submitTask } = extractLocalFunctions(['submitTask'], {
+    isLocal: true,
+    viewTaskPayload: (payload) => payload,
+    startTask: async (payload) => { startedPayload = payload; return 'repair-id' },
+    trackViewTask: (id, kind) => tracked.push([id, kind]),
+    openTasks: () => {},
+    showToast: () => {},
+    errorMessage: String,
+  })
+  assert.equal(await submitTask(repairPayload, '修复剧情资源'), true)
+  assert.deepEqual(JSON.parse(JSON.stringify(startedPayload)), repairPayload)
+  assert.deepEqual(tracked, [['repair-id', 'repair']])
 })
 
 test('删除资源:单集删除点击阻止行选集冒泡', () => {
@@ -425,6 +514,7 @@ test('角色详情:已全部可播时剧情入口仍启用并标记完成', () =
         batchGroups: {},
         storyGroups: characterStoryGroups([character]),
         syncDeleteAvailability: () => {},
+        syncStoryMaintenanceAvailability: () => {},
         isR18Story,
         characterName: (item) => item.name,
       },
@@ -538,11 +628,11 @@ test('页面:任务队列说明与重复范围冲突反馈明确', () => {
   assert.match(html, /aria-describedby="paTaskSheetNote paTaskQueueNote"/u)
   assert.match(js, /HTTP 409\\b/u)
   assert.match(js, /相同范围的下载已在任务队列中，可在任务面板查看。/u)
-  assert.match(js, /openTasks\(\)[\s\S]{0,100}相同范围的下载已在任务队列中/u)
+  assert.match(js, /openTasks\(\)[\s\S]{0,240}相同范围的下载已在任务队列中/u)
 })
 
 test('页面:下载完成后按 overlay 增量刷新,播放期间延后', () => {
-  assert.doesNotMatch(js, /window\.location\.reload\s*\(/u)
+  assert.match(js, /window\.location\.reload\s*\(/u)
   assert.match(js, /async function refreshCatalogFromOverlay\(\)/u)
   assert.match(js, /mergeOverlayEntries\(library\.baseEntries, overlay\?\.entries\)/u)
   assert.match(js, /library\.baseEntries = library\.index\.entries\.slice\(\)/u)
@@ -551,10 +641,16 @@ test('页面:下载完成后按 overlay 增量刷新,播放期间延后', () => 
   assert.notEqual(checkViewReload, '')
   assert.doesNotMatch(checkViewReload, /progress\.(?:done|waiting)/u)
   const pending = new Set(['done', 'running', 'failed'])
+  const pendingDeleteTasks = new Set()
+  const pendingRepairTasks = new Set()
   const refreshes = []
   const { checkViewReload: checkTasks } = extractLocalFunctions(['checkViewReload'], {
     pendingViewTasks: pending,
+    pendingDeleteTasks,
+    pendingRepairTasks,
     pendingTaskProgress,
+    pendingDeleteGenerationCheck: false,
+    pendingRepairReload: false,
     stopViewTaskPoll: () => {},
     requestCatalogRefresh: () => refreshes.push('soft'),
   })
@@ -571,10 +667,86 @@ test('页面:下载完成后按 overlay 增量刷新,播放期间延后', () => 
   assert.deepEqual(refreshes, ['soft'])
   assert.deepEqual([...pending], ['running'])
 
+  const deletionPending = new Set(['delete'])
+  const deletionIds = new Set(['delete'])
+  const deletionState = { value: false }
+  const deletionContext = {
+    pendingViewTasks: deletionPending,
+    pendingDeleteTasks: deletionIds,
+    pendingRepairTasks: new Set(),
+    pendingTaskProgress,
+    stopViewTaskPoll: () => {},
+    pendingDeleteGenerationCheck: false,
+    pendingRepairReload: false,
+    requestCatalogRefresh: () => { deletionState.value = true },
+  }
+  const { checkViewReload: checkDeletion } = extractLocalFunctions(['checkViewReload'], deletionContext)
+  checkDeletion([{ id: 'delete', state: 'done' }])
+  assert.equal(deletionContext.pendingDeleteGenerationCheck, true)
+  assert.equal(deletionState.value, true)
+
+  let reloads = 0
+  const repairPending = new Set(['repair'])
+  const repairIds = new Set(['repair'])
+  const repairContext = {
+    pendingViewTasks: repairPending,
+    pendingDeleteTasks: new Set(),
+    pendingRepairTasks: repairIds,
+    pendingTaskProgress,
+    stopViewTaskPoll: () => {},
+    pendingDeleteGenerationCheck: false,
+    pendingRepairReload: false,
+    isViewPlayerBusy: () => false,
+    pendingCatalogRefresh: false,
+    catalogRefreshPromise: null,
+    catalogRefreshAgain: false,
+    viewReloadTimer: null,
+    window: { location: { reload: () => { reloads += 1 } } },
+    requestCatalogRefresh: null,
+  }
+  const { checkViewReload: checkRepair, requestCatalogRefresh } = extractLocalFunctions(
+    ['checkViewReload', 'requestCatalogRefresh'], repairContext,
+  )
+  repairContext.requestCatalogRefresh = requestCatalogRefresh
+  checkRepair([{ id: 'repair', state: 'done' }])
+  assert.equal(reloads, 1)
+  assert.equal(repairContext.pendingRepairReload, false)
+
+  const cancelledContext = {
+    ...repairContext,
+    pendingViewTasks: new Set(['repair-cancelled']),
+    pendingRepairTasks: new Set(['repair-cancelled']),
+    pendingRepairReload: false,
+  }
+  const { checkViewReload: checkCancelledRepair } = extractLocalFunctions(
+    ['checkViewReload', 'requestCatalogRefresh'], cancelledContext,
+  )
+  checkCancelledRepair([{ id: 'repair-cancelled', state: 'cancelled' }])
+  assert.equal(reloads, 1)
+
+  const failedContext = {
+    ...repairContext,
+    pendingViewTasks: new Set(['repair-failed']),
+    pendingRepairTasks: new Set(['repair-failed']),
+    pendingRepairReload: false,
+  }
+  const { checkViewReload: checkFailedRepair } = extractLocalFunctions(
+    ['checkViewReload', 'requestCatalogRefresh'], failedContext,
+  )
+  checkFailedRepair([{ id: 'repair-failed', state: 'failed' }])
+  assert.equal(reloads, 1)
+
+  assert.match(js, /function deleteGenerationChanged\(overlay, activeGeneration, generation\)/u)
+  const { deleteGenerationChanged } = extractLocalFunctions(['deleteGenerationChanged'])
+  assert.equal(deleteGenerationChanged({ generation: 'g2' }, 'g1', 'g1'), true)
+  assert.equal(deleteGenerationChanged({ generation: 'g1' }, 'g1', 'g1'), false)
+  assert.equal(deleteGenerationChanged(null, 'g2', 'g1'), true)
+
   assert.match(js, /function deferCatalogRefresh\(\) \{[\s\S]{0,160}pendingCatalogRefresh = true/u)
   assert.match(js, /isBusy: \(\) => status === 'playing' \|\| status === 'ready' \|\| status === 'loading'/u)
   assert.match(js, /function isViewPlayerBusy\(\) \{\s*return Boolean\(storyPlayer\?\.isBusy\?\.\(\) \|\| charPlayer\?\.isBusy\?\.\(\)\)/u)
-  assert.match(js, /function requestCatalogRefresh\(\) \{\s*if \(isViewPlayerBusy\(\)\) \{\s*deferCatalogRefresh\(\)/u)
+  assert.match(js, /function requestCatalogRefresh\(\) \{\s*if \(pendingRepairReload\) \{\s*pendingRepairReload = false\s*window\.location\.reload\(\)/u)
+  assert.match(js, /if \(isViewPlayerBusy\(\)\) \{\s*deferCatalogRefresh\(\)/u)
   assert.match(js, /if \(pendingCatalogRefresh\) resumePendingCatalogRefresh\(\)/u)
 })
 
