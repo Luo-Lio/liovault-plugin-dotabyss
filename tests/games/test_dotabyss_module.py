@@ -3446,6 +3446,13 @@ def test_dedupe_roster_drops_masterdata_row_covered_by_official_family():
     result = _dedupe_roster_by_official_family(roster)
     assert [row["id"] for row in result] == ["111801000", "111801001", "1100001"]
 
+    # 主数据行没有 skins 时,自身的 art_id 也足以认出被官方行覆盖。
+    bare = [
+        {"id": "1300066", "art_id": "111901000", "skins": []},
+        {"id": "111901000", "art_id": "111901000", "skins": []},
+    ]
+    assert [row["id"] for row in _dedupe_roster_by_official_family(bare)] == ["111901000"]
+
 
 def test_plan_delete_uses_existing_roster_base_for_character_family(tmp_path):
     """角色删除只按 roster 里真实存在的 ...000 根归并家族成员。"""

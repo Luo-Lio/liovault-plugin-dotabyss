@@ -64,6 +64,14 @@ python -B "$env:LIOVAULT_ROOT\tools\build_plugin.py" --plugin dotabyss --source 
 
 正式包由维护者用插件仓库私钥签名，不使用 `--no-sign`。构建工具会读取 `dotabyss/plugin.json` 与 `dotabyss/game.json`，把 Python 包放到 zip 的 `dotabyss/`，把页面放到 `viewer/app/games/dotabyss/`，品牌图放到 `viewer/app/assets/games/dotabyss/`，并写入 `files.json` 与签名。品牌图按 `--viewer` 目录的相邻位置自动发现，不需要额外参数。私钥不进入仓库，也不通过 PR 传递。
 
+发布签名包前必须先在插件仓重新生成目录快照：
+
+```powershell
+python -B tools/build_seed.py
+```
+
+`dotabyss/seed/` 不随源码提交，`--require-seed` 只检查快照是否存在，不检查代际是否过期。重建后要对照活动库确认 `seed.json` 的 `generation` 与 `source.asset_version`，并确认刚更新的角色有剧情行与语音组。
+
 安装正式包走主程序的「设置 → 插件」：在线仓库是主入口，离线导入只接受同源签名包。
 
 ## 版本与贡献

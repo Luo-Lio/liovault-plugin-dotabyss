@@ -5285,6 +5285,9 @@ def _dedupe_roster_by_official_family(roster: list[Any]) -> list[Any]:
             kept.append(row)
             continue
         art_ids: list[str] = []
+        own_art = _art_digits(str(row.get("art_id") or ""))
+        if own_art:
+            art_ids.append(own_art)
         skins = row.get("skins")
         if isinstance(skins, list):
             for skin in skins:

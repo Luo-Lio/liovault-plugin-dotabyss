@@ -227,6 +227,46 @@ test('角色:主数据七位 id 行被官方九位家族吸收,不再重复成�
   assert.equal(flare.roster.voice.path, 'voices/111801000.json')
 })
 
+test('角色:七位主数据行没有 skins 时也按 art_id 认领九位剧情,不显示成无剧情卡', () => {
+  const base = {
+    characters: [{ id: '1300065', name: 'フレア', portrait_key: 'icons/1300065' }],
+    stories: [
+      story('hmn_11180100001', 'chara', '基础剧情', '111801000', true),
+      story('hmr_11180100012', 'tavern', '酒馆剧情', '111801000'),
+    ],
+  }
+  const alone = buildArchive({
+    ...base,
+    roster: [{
+      id: '1300065', name: 'フレア', art_id: '111801000',
+      skins: [], live2d: [], voiceGroups: ['outv_111801000'], voice: null,
+    }],
+  })
+  assert.equal(alone.stats.characters, 1)
+  assert.equal(alone.characters[0].id, '1300065')
+  assert.deepEqual(alone.characters[0].stories.map((item) => item.key), [
+    'hmn_11180100001', 'hmr_11180100012',
+  ])
+  assert.deepEqual(alone.unassigned, [])
+
+  const withOfficial = buildArchive({
+    ...base,
+    roster: [
+      {
+        id: '1300065', name: 'フレア', art_id: '111801000',
+        skins: [], live2d: [], voiceGroups: ['outv_111801000'], voice: null,
+      },
+      {
+        id: '111801000', name: '角色 111801000', art_id: '111801000',
+        skins: [], live2d: [], voiceGroups: [], voice: null,
+      },
+    ],
+  })
+  assert.equal(withOfficial.stats.characters, 1)
+  assert.equal(withOfficial.characters[0].id, '111801000')
+  assert.equal(withOfficial.characters[0].stories.length, 2)
+})
+
 test('角色:没有 roster 的旧目录沿用 characters 顺序', () => {
   const archive = buildArchive(catalog())
   assert.deepEqual(archive.characters.map((item) => item.id), ['1001', '1002'])

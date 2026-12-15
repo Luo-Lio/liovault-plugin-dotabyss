@@ -617,8 +617,17 @@ def _catalog_after_import(
             package_catalog.get("stories", []), local_catalog.get("stories", []), "key"
         )
         if isinstance(story.get("key"), str)
-        and story["key"] in keys
-        and exists(f"stories/{story['key']}.json")
+        and story["key"]
+        and (
+            # 官方目录占位:脚本还没下载,索引里也没有它,但角色页要靠这行给出
+            # 下载入口。按索引或程序存在性裁掉,新角色就会显示「没有剧情」且
+            # 无法提交下载。
+            story.get("catalog") is True
+            or (
+                story["key"] in keys
+                and exists(f"stories/{story['key']}.json")
+            )
+        )
     ]
     roster_rows = _merge_catalog_rows(
         package_catalog.get("roster", []), local_catalog.get("roster", []), "id"
@@ -745,7 +754,13 @@ def derived(
     generation: str,
     source: SourceRef,
 ) -> dict[str, bytes]:
-    """按最终索引重建裁剪后的 catalog。"""
+    """按最终索引重建裁剪后的 catalog，并把复用的本地派生文档带回新代际。
+
+    目录合并会保留本地旧剧情、立绘、语音与界面文档；它们的身份仍停在本地
+    上一代。观看层按 ``source`` 比较派生文档与索引，来源不一致会直接中止
+    播放（例如「演出特效来源与代际索引不一致」）。这里把本地派生 JSON 一并
+    交回导入事务，由主程序统一改写成新代际身份，与目录、索引保持一致。
+    """
     catalog = _catalog_after_import(
         docs["catalog"],
         local_docs,
@@ -756,4 +771,12 @@ def derived(
         generation,
         source,
     )
-    return {"derived/catalog.json": indented_json_bytes(catalog)}
+    result = {"derived/catalog.json": indented_json_bytes(catalog)}
+    local_derived = Path(library_root) / GAME / "derived"
+    if local_derived.is_dir():
+        for path in sorted(local_derived.rglob("*.json")):
+            relative = path.relative_to(Path(library_root) / GAME).as_posix()
+            if relative == "derived/catalog.json":
+                continue
+            result[relative] = path.read_bytes()
+    return result

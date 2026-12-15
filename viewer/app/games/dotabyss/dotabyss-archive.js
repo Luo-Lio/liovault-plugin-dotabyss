@@ -170,19 +170,32 @@ export function buildArchive(catalog) {
   const rosterById = new Map(roster.map((item) => [item.id, item]))
   // 同一人物可能有两套 id:主数据 character_id(七位)与官方 art id(九位)。
   // 主数据行的 skins 已带九位 art_id,官方基行存在时按其家族归并,避免同名重复卡。
+  const artIdsOfRow = (row) => {
+    const skins = Array.isArray(row.skins) ? row.skins : []
+    return [
+      typeof row.art_id === 'string' ? row.art_id : '',
+      ...skins.map((skin) => skin?.art_id),
+    ].filter((artId) => typeof artId === 'string' && /^[0-9]{9}$/u.test(artId))
+  }
   const personKeyOfRow = (row) => {
     const id = row?.id
     if (typeof id !== 'string' || !id) return id
     if (/^[0-9]{9}$/u.test(id)) return rosterOwnerId(id, rosterById)
-    const skins = Array.isArray(row.skins) ? row.skins : []
-    const artIds = skins
-      .map((skin) => skin?.art_id)
-      .filter((artId) => typeof artId === 'string' && /^[0-9]{9}$/u.test(artId))
+    const artIds = artIdsOfRow(row)
     const baseArt = artIds.find((artId) => artId.endsWith('000'))
       || (artIds[0] ? artIds[0].slice(0, -3) + '000' : null)
     return baseArt && rosterById.has(baseArt) ? baseArt : id
   }
   const personByRowId = new Map(roster.map((item) => [item.id, personKeyOfRow(item)]))
+  // 官方行可能整行缺失(只导入了主数据),剧情却按九位 art id 归属；
+  // 用 roster 行自己的 art_id/skins 建反查,别让剧情掉进「未归入」。
+  const personByArt = new Map()
+  for (const item of roster) {
+    const owner = personByRowId.get(item.id)
+    for (const artId of artIdsOfRow(item)) {
+      if (!personByArt.has(artId)) personByArt.set(artId, owner)
+    }
+  }
   const rosterFamilies = new Map()
   for (const item of roster) {
     const ownerId = personKeyOfRow(item)
@@ -191,7 +204,11 @@ export function buildArchive(catalog) {
   }
   const ownerForId = (id) => {
     if (typeof id !== 'string') return id
-    return personByRowId.has(id) ? personByRowId.get(id) : rosterOwnerId(id, rosterById)
+    if (personByRowId.has(id)) return personByRowId.get(id)
+    // 剧情里的 character_id 是九位 art id,roster 可能只有七位主数据行。
+    const artBase = /^[0-9]{9}$/u.test(id) ? rosterOwnerId(id, rosterById) : id
+    if (personByArt.has(artBase)) return personByArt.get(artBase)
+    return rosterOwnerId(id, rosterById)
   }
 
   const characterStories = new Map()

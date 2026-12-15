@@ -778,6 +778,58 @@ def test_import_merges_duplicate_categories_and_character_rows(tmp_path):
     assert {VOICE1, HMN1, BG1} <= keys
 
 
+def test_import_keeps_catalog_story_placeholder_without_program(tmp_path):
+    """官方占位剧情没有程序时也要保留下载入口,否则新角色显示无剧情。"""
+    package, _entries = _package(tmp_path)
+    library = tmp_path / "library"
+    _active_library(library)
+    placeholder = "hmn_99999999901"
+    local_catalog_path = library / "dotabyss" / "derived" / "catalog.json"
+    local_catalog = json.loads(local_catalog_path.read_text(encoding="utf-8"))
+    local_catalog["stories"].append({
+        "key": placeholder,
+        "title": "剧情占位",
+        "character_id": "999999999",
+        "catalog": True,
+        "program_path": f"stories/{placeholder}.json",
+    })
+    _json(local_catalog_path, local_catalog)
+
+    _run(library, _payload(
+        package,
+        characters=[{"id": CHAR1, "categories": ["voice"]}],
+    ))
+
+    catalog = json.loads(
+        (library / "dotabyss" / "derived" / "catalog.json").read_text(encoding="utf-8")
+    )
+    assert placeholder in {story["key"] for story in catalog["stories"]}
+
+
+def test_import_reidentifies_reused_local_derived_documents(tmp_path):
+    """复用本地旧程序时,文档身份要跟到新代际,不能留下来源不一致。"""
+    package, _entries = _package(tmp_path)
+    library = tmp_path / "library"
+    _active_library(library)
+    program = (
+        library / "dotabyss" / "derived" / "stories" / "stale_local_story.json"
+    )
+    program.parent.mkdir(parents=True, exist_ok=True)
+    _json(program, {**_identity("g0007"), "commands": []})
+
+    generation = _run(library, _payload(
+        package,
+        characters=[{"id": CHAR1, "categories": ["voice"]}],
+    ))
+
+    document = json.loads(program.read_text(encoding="utf-8"))
+    index = json.loads(
+        (library / "dotabyss" / "index" / f"{generation}.json").read_text()
+    )
+    assert document["generation"] == generation
+    assert document["source"] == index["source"]
+
+
 def test_import_rejects_mismatched_game_module(tmp_path):
     package, _entries = _package(tmp_path)
     payload = _payload(package, story_groups=["main"])
