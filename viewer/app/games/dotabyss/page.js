@@ -258,6 +258,22 @@ function episodeDownloadState(story) {
   }
 }
 
+/** @param {Document} doc - 页面文档。 @param {number} value - 取景缩放。 @returns {void} 同步所有播放器控件。 */
+function syncLive2dScaleControls(doc, value) {
+  const scale = Math.min(2, Math.max(0.5, Number(value) || 1))
+  for (const slider of doc.querySelectorAll('[data-role="cgscale"]')) slider.value = String(scale)
+  const atDefault = Math.abs(scale - 1) < 1e-9
+  for (const button of doc.querySelectorAll('[data-role="cgreset"]')) button.disabled = atDefault
+}
+
+/** @param {Document} doc - 页面文档。 @returns {void} 触发既有缩放监听。 */
+function resetLive2dScaleControls(doc) {
+  for (const slider of doc.querySelectorAll('[data-role="cgscale"]')) {
+    slider.value = '1'
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+}
+
 /** @param {object[]} stories - 当前章节或角色剧情行。 @returns {string[]} 需补全的唯一剧情键。 */
 function storyCompletionKeys(stories) {
   const keys = new Set()
@@ -825,6 +841,7 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
     smooth: q('smooth'),
     mosaic: q('mosaic'),
     cgscale: q('cgscale'),
+    cgreset: q('cgreset'),
     debug: q('debug'),
     fullscreen: q('fullscreen'),
   }
@@ -834,7 +851,7 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
   nodes.debug.hidden = !DEBUG_ENABLED
   nodes.smooth.setAttribute('aria-pressed', smoothMode ? 'true' : 'false')
   syncMosaicToggles(mosaicScale)
-  if (nodes.cgscale) nodes.cgscale.value = String(live2dScale)
+  syncLive2dScaleControls(document, live2dScale)
   const fullscreen = createPlayerFullscreen({
     root: rootNode,
     document,
@@ -1595,9 +1612,11 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
   nodes.mosaic.addEventListener('click', () => cycleMosaic())
   nodes.cgscale?.addEventListener('input', () => {
     live2dScale = Math.min(2, Math.max(0.5, Number(nodes.cgscale.value) || 1))
+    syncLive2dScaleControls(document, live2dScale)
     player?.setLive2dScale(live2dScale)
     writeLive2dScale(live2dScale)
   })
+  nodes.cgreset?.addEventListener('click', () => resetLive2dScaleControls(document))
   nodes.debug.addEventListener('click', () => toggleDebug(api, nodes.debug))
 
   return api

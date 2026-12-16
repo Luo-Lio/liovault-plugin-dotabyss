@@ -382,9 +382,17 @@ export class CommandEngine {
    */
   async seek(line, generation) {
     if (generation === undefined) {
-      this.stop()
       generation = ++this.generation
-      await this.adapter.reset?.()
+      this.cancelPending()
+      this.operations.clear()
+      this.waiting = false
+      this.running = false
+      this.clickWait = false
+      this.clickPending = null
+      this.rebuildTime = null
+      this.rate = 1
+      await this.adapter.reset?.({ keepActors: true, keepBackground: true })
+      if (generation !== this.generation) return
     }
     this.cursor = 0
     this.waiting = false
@@ -471,6 +479,7 @@ export class CommandEngine {
       if (generation === this.generation) this.onError(error)
     } finally {
       if (generation === this.generation) {
+        this.adapter.finishSeek?.()
         this.rebuildTime = null
         this.running = false
       }

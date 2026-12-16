@@ -231,6 +231,8 @@ export class DotabyssPlayer {
     this.silentAudio = new Map()
     this.destroyed = false
     this.pausedByPage = false
+    this.seekRebuilding = false
+    this.seekBackgroundTouched = false
     this.mount()
     this.audio = new StoryAudio({ asset: (path) => this.asset(path) })
     this.unregisterMedia = registerPausable({
@@ -239,8 +241,9 @@ export class DotabyssPlayer {
       resume: () => this.resumeMedia(),
     })
     this.engine = new CommandEngine(program, {
-      reset: () => this.reset(),
+      reset: (options) => this.reset(options),
       stop: () => this.stopVisuals(),
+      finishSeek: () => this.finishSeek(),
       finish: () => this.audio.stopAll(),
       reveal: () => this.reveal(),
       stopVoice: () => {
@@ -584,10 +587,12 @@ export class DotabyssPlayer {
    * 重置舞台与文本；引擎每次开始或回看都会调用。
    * @returns {void}
    */
-  reset() {
+  reset({ keepActors = false, keepBackground = false } = {}) {
     this.token += 1
+    for (const animation of this.animations) animation.cancel()
+    this.animations.clear()
     this.silentAudio.clear()
-    this.scene.reset()
+    this.scene.reset({ keepActors })
     this.live?.hide()
     this.live2dId = ''
     this.audio?.stopAll()
@@ -599,8 +604,23 @@ export class DotabyssPlayer {
     this.hideText()
     this.fade.style.background = '#000000'
     this.fade.style.opacity = '0'
-    this.back.hidden = true
-    this.back.removeAttribute('src')
+    this.seekRebuilding = keepBackground
+    this.seekBackgroundTouched = false
+    if (!keepBackground) {
+      this.back.hidden = true
+      this.back.removeAttribute('src')
+    }
+  }
+
+  /** @returns {void} 完成 seek 状态提交并清除未引用演员。 */
+  finishSeek() {
+    this.scene.finishSeek()
+    if (this.seekRebuilding && !this.seekBackgroundTouched) {
+      this.back.hidden = true
+      this.back.removeAttribute('src')
+    }
+    this.seekRebuilding = false
+    this.seekBackgroundTouched = false
   }
 
   /** @returns {void} 停掉舞台表现但保留引擎状态。 */
@@ -857,6 +877,11 @@ export class DotabyssPlayer {
       this.live?.hide()
       this.live2dId = ''
       this.hideText()
+      if (this.seekRebuilding) {
+        this.back.hidden = true
+        this.back.removeAttribute('src')
+        this.seekBackgroundTouched = true
+      }
       return
     }
     if (op === 'bgmplay' || op === 'bgvplay' || op === 'seplay' || op === 'seplayingame') {
@@ -935,6 +960,11 @@ export class DotabyssPlayer {
       this.live?.hide()
       this.live2dId = ''
       this.hideText()
+      if (this.seekRebuilding) {
+        this.back.hidden = true
+        this.back.removeAttribute('src')
+        this.seekBackgroundTouched = true
+      }
       return
     }
     if (op === 'colorfade') {

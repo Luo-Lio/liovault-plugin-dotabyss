@@ -891,6 +891,104 @@ def test_build_derived_reuses_previous_generation_without_master_data(
     assert story["source"] == {"asset_version": "13814", "catalog_hash": "b" * 64}
 
 
+def test_build_derived_for_delete_reuses_previous_and_keeps_metadata_source(
+    tmp_path, monkeypatch
+):
+    """来源身份一致时删除复用上一代文档，并保留上一代的来源标记。"""
+    from types import SimpleNamespace
+
+    from core.library import layout as layout_module
+    from games.dotabyss.module import DotabyssModule
+
+    game_root = tmp_path / "library" / "dotabyss"
+    derived = game_root / "derived"
+    (derived / "stories").mkdir(parents=True)
+    identity = {
+        "schema": 1,
+        "game": "dotabyss",
+        "generation": "g0001",
+        "source": {"asset_version": "13813", "catalog_hash": "a" * 64},
+        "source_mode": "official_cdn",
+    }
+    (derived / "catalog.json").write_text(
+        json.dumps(
+            {
+                **identity,
+                "metadataSource": "master_data",
+                "stories": [
+                    {
+                        "key": "mas_1",
+                        "title": "旧标题",
+                        "program_path": "stories/mas_1.json",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (derived / "stories" / "mas_1.json").write_text(
+        json.dumps({**identity, "events": []}, ensure_ascii=False), encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        layout_module, "active_game_root", lambda *args, **kwargs: game_root
+    )
+
+    module = DotabyssModule(
+        parse_catalog(_catalog_with_keys([VOICE_NEW])), source_mode="official_cdn"
+    )
+    index = SimpleNamespace(
+        schema=1,
+        game="dotabyss",
+        generation="g0002",
+        source={"asset_version": "13813", "catalog_hash": "a" * 64},
+    )
+
+    payloads = module.build_derived_for_delete(index, game_root)
+
+    catalog = json.loads(payloads["catalog.json"])
+    assert catalog["generation"] == "g0002"
+    assert catalog["metadataSource"] == "master_data"
+    assert catalog["stories"][0]["title"] == "旧标题"
+    story = json.loads(payloads["stories/mas_1.json"])
+    assert story["generation"] == "g0002"
+
+
+def test_build_derived_for_delete_falls_back_when_source_changed(tmp_path):
+    """上一代来源身份与当前索引不同则回退整代重建。"""
+    from types import SimpleNamespace
+
+    from games.dotabyss.module import DotabyssModule
+
+    game_root = tmp_path / "library" / "dotabyss"
+    derived = game_root / "derived"
+    derived.mkdir(parents=True)
+    (derived / "catalog.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "game": "dotabyss",
+                "generation": "g0001",
+                "source": {"asset_version": "1", "catalog_hash": "a" * 64},
+                "source_mode": "official_cdn",
+            }
+        ),
+        encoding="utf-8",
+    )
+    module = DotabyssModule(None, source_mode="official_cdn")
+    module.build_derived = lambda *args, **kwargs: {"catalog.json": b"rebuilt"}
+    index = SimpleNamespace(
+        schema=1,
+        game="dotabyss",
+        generation="g0002",
+        source={"asset_version": "2", "catalog_hash": "b" * 64},
+    )
+
+    assert module.build_derived_for_delete(index, game_root) == {
+        "catalog.json": b"rebuilt"
+    }
+
+
 def test_build_derived_partial_without_master_keeps_previous_programs(
     tmp_path, monkeypatch
 ):

@@ -879,6 +879,18 @@ test('页面:图片有替代文本与尺寸,舞台与控件有可读标签', () 
   assert.match(html, /id="paNavNote"[^>]*role="status"/u)
 })
 
+test('页面:动态 CG 缩放可一键重置,剧情舞台在各布局保持 16:9', () => {
+  assert.match(html, /class="pa-cg-controls"[^>]*role="group"[^>]*aria-label="动态 CG 取景"/u)
+  assert.match(html, /data-role="cgreset"[^>]*aria-label="重置动态 CG 缩放"[^>]*disabled/u)
+  assert.match(js, /nodes\.cgreset\?\.addEventListener\('click',[\s\S]{0,120}resetLive2dScaleControls/u)
+  assert.match(js, /function resetLive2dScaleControls\(doc\)[\s\S]{0,250}slider\.value = '1'[\s\S]{0,150}dispatchEvent/u)
+  assert.match(css, /\.pa-story-main > \.pa-player-host \.pa-player-stage\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/u)
+  assert.match(css, /@media\s*\(max-width:\s*959px\)[\s\S]{0,650}\.pa-story-main > \.pa-player-host \.pa-player-stage\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/u)
+  assert.match(css, /@media\s*\(max-width:\s*380px\)/u)
+  assert.match(css, /\.pa-cg-controls:focus-within/u)
+  assert.match(css, /\.pa-cg-controls \.pa-ctrl-range\s*\{\s*width:\s*44px/u)
+})
+
 test('页面:剧情网格保留,角色详情改用顶部角色条与加宽媒体区', () => {
   assert.match(html, /class="pa-story-main"[\s\S]{0,500}id="paStoryPlayer"[\s\S]{0,500}class="pa-episodes/u)
   assert.match(html, /class="pa-charstrip"/u)

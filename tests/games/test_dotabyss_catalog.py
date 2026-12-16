@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import os
 import struct
+from pathlib import Path
 
 import pytest
 
@@ -710,6 +712,51 @@ def test_fetch_bundle_falls_back_to_rotated_cache_directory(tmp_path):
 
     assert module.fetch_bundle(ref) == raw_bundle
     assert not (bundle_dir / layout["cdn_ids"][0]).exists()
+
+
+def test_bundle_cache_index_scans_once_across_many_misses(tmp_path, monkeypatch):
+    """多个包都未命中时只建一次索引，不再逐包遍历全部缓存目录。"""
+    md5s = [hashlib.md5(f"bundle-{i}".encode()).hexdigest() for i in range(3)]
+    names = [
+        bundle_name("r18-only-charastand", f"charastand10010010{i}.prefab", md5)
+        for i, md5 in enumerate(md5s)
+    ]
+    raw_catalog, _layout, _names = build_catalog(
+        bundle_names=names,
+        asset_dependencies=[f"bundle-{i}" for i in range(len(names))],
+    )
+    module, bundle_dir = _load_module(tmp_path, raw_catalog)
+    scans: list[str] = []
+    real_scandir = os.scandir
+
+    def counting_scandir(path):
+        if Path(path) == bundle_dir:
+            scans.append(str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", counting_scandir)
+    for name in names:
+        with pytest.raises(OSError):
+            module.fetch_bundle({"name": name})
+    assert len(scans) == 1
+
+
+def test_bundle_cache_index_sees_new_cache_directory(tmp_path):
+    """索引建好后新增的一级缓存目录仍能被发现，不会永久漏掉。"""
+    raw_bundle = unityfs_bytes(b"late cache bundle")
+    md5_hex = hashlib.md5(b"late cache").hexdigest()
+    name = bundle_name("r18-only-charastand", "charastand100100100g.prefab", md5_hex)
+    raw_catalog, _layout, _names = build_catalog(bundle_names=[name])
+    module, bundle_dir = _load_module(tmp_path, raw_catalog)
+    ref = {"name": name}
+
+    with pytest.raises(OSError):
+        module.fetch_bundle(ref)
+
+    rotated = bundle_dir / ("e" * 32) / md5_hex / "__data"
+    rotated.parent.mkdir(parents=True)
+    rotated.write_bytes(raw_bundle)
+    assert module.fetch_bundle(ref) == raw_bundle
 
 
 def test_fetch_bundle_rejects_missing_cache_without_network_fallback(tmp_path):

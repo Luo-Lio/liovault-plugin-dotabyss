@@ -106,6 +106,31 @@ test('引擎:回看重放结束后先恢复音频,再执行目标对白', async 
   assert.deepEqual(replay.slice(-3), [['bgmplay', true], 'restoreAudio', ['message', true]])
 })
 
+test('引擎:较新的 seek 代际会取消尚未完成 reset 的旧重放', async () => {
+  const { engine, log, lines } = harness([
+    command('bg', ['a'], { resource: 'assets/bg/a.png' }),
+    command('message', ['甲', '第一句'], { dialogue: 0 }),
+    command('message', ['甲', '第二句'], { dialogue: 1 }),
+  ])
+  await engine.start()
+  await engine.next()
+  const pendingResets = []
+  engine.adapter.reset = () => new Promise((resolve) => pendingResets.push(resolve))
+  const executionsBeforeSeek = log.filter(Array.isArray).length
+
+  const obsolete = engine.seek(0)
+  const current = engine.seek(1)
+  assert.equal(pendingResets.length, 2)
+  pendingResets[0]()
+  await obsolete
+  assert.equal(log.filter(Array.isArray).length, executionsBeforeSeek)
+
+  pendingResets[1]()
+  await current
+  assert.equal(log.filter(Array.isArray).length, executionsBeforeSeek + 2)
+  assert.deepEqual(lines, [0, 1, 1])
+})
+
 test('引擎:wait 按脚本时间阻塞,到点后继续到下一句', async () => {
   const { engine, lines, tick } = harness([
     command('message', ['甲', '第一句'], { dialogue: 0 }),

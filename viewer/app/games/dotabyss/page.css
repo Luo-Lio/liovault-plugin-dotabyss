@@ -487,8 +487,8 @@ html.is-theming * { transition-duration: var(--pa-t-theme); }
   min-width: 0; min-height: 0; height: 100%;
 }
 .pa-story-main > .pa-player-host { display: block; min-width: 0; min-height: 0; }
-.pa-story-main > .pa-player-host .pa-player { width: 100%; height: 100%; }
-.pa-story-main > .pa-player-host .pa-player-stage { flex: 1 1 auto; aspect-ratio: auto; min-height: 0; }
+.pa-story-main > .pa-player-host .pa-player { width: 100%; height: auto; }
+.pa-story-main > .pa-player-host .pa-player-stage { flex: none; aspect-ratio: 16 / 9; min-height: 0; }
 .pa-story-main > .pa-episodes { height: 100%; min-height: 0; }
 
 /* ============ player shell ============ */
@@ -689,6 +689,9 @@ html.is-theming * { transition-duration: var(--pa-t-theme); }
 .pa-ctrl-range:focus-visible { outline: 2px solid var(--pa-focus); outline-offset: 3px; }
 .pa-ctrl-range::-webkit-slider-thumb { cursor: pointer; }
 .pa-clock { flex: none; font-family: var(--pa-mono); font-size: 10.5px; color: var(--pa-stage-muted); }
+.pa-cg-controls { display: flex; flex: none; align-items: center; gap: 2px; }
+.pa-cg-controls .pa-cg-reset { width: 32px; height: 32px; flex: none; }
+.pa-cg-controls:focus-within { outline: 1px solid color-mix(in srgb, var(--pa-focus) 60%, transparent); outline-offset: 2px; border-radius: 3px; }
 
 .pa-player:fullscreen,
 .pa-player.is-fullscreen,
@@ -1837,6 +1840,7 @@ html.is-theming * { transition-duration: var(--pa-t-theme); }
   .pa-clock { display: none; }
   .pa-controls { gap: 2px; padding: 6px 4px; min-width: 0; }
   .pa-ctrl { width: 42px; min-width: 32px; height: 42px; flex: 0 1 42px; }
+  .pa-cg-controls .pa-ctrl-range { width: 64px; }
   .pa-track { min-width: 0; }
   .pa-ep-head { align-items: center; padding: 12px; }
   .pa-ep-head > .pa-ep-title { flex: 1 1 100%; }
@@ -1885,6 +1889,12 @@ html.is-theming * { transition-duration: var(--pa-t-theme); }
   .pa-foot-inner { padding: 16px 12px 20px; font-size: 10px; }
   .pa-sheet { width: 100%; max-height: 86dvh; }
   .pa-sheet-head { padding: 12px 14px 10px; }
+}
+
+@media (max-width: 380px) {
+  .pa-ctrl { width: 28px; min-width: 28px; height: 36px; flex: 0 0 28px; }
+  .pa-cg-controls .pa-cg-reset { width: 28px; height: 28px; flex: none; }
+  .pa-cg-controls .pa-ctrl-range { width: 44px; }
 }
 
 @media (max-width: 760px) {

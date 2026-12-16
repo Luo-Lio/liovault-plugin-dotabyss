@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { CommandEngine } from '../../viewer/app/games/dotabyss/engine.js'
 import { StoryScene } from '../../viewer/app/games/dotabyss/scene.js'
 
 /** 最小 DOM 节点：只实现舞台层用到的属性与方法。 */
@@ -18,6 +19,8 @@ class FakeElement {
     this.classes = []
     this.srcAssignments = []
     this._src = ''
+    this.decodeImpl = null
+    this.decode = () => this.decodeImpl ? this.decodeImpl(this) : Promise.resolve()
     Object.defineProperty(this, 'src', {
       get: () => this._src,
       set: (value) => {
@@ -57,6 +60,17 @@ class FakeElement {
     this.append(...nodes)
   }
 
+  /** @param {FakeElement} node - 替换当前节点。 @returns {void} */
+  replaceWith(node) {
+    if (!this.parent) return
+    const index = this.parent.children.indexOf(this)
+    node.parent = this.parent
+    node.isConnected = true
+    this.parent.children[index] = node
+    this.parent = null
+    this.isConnected = false
+  }
+
   /** @returns {void} */
   remove() {
     if (!this.parent) return
@@ -65,14 +79,24 @@ class FakeElement {
     this.isConnected = false
   }
 
+  /** @param {string} name - 属性名。 @returns {void} */
+  removeAttribute(name) {
+    if (name === 'src') this.src = ''
+  }
+
   /** @returns {object} 固定矩形。 */
   getBoundingClientRect() {
     return { width: 1920, height: 1080 }
   }
 
   /** @param {string} tag - 标签名。 @returns {FakeElement} 副本。 */
-  cloneNode(tag) {
-    return new FakeElement(tag ?? this.tagName)
+  cloneNode() {
+    const clone = new FakeElement(this.tagName)
+    clone.decodeImpl = this.decodeImpl
+    clone.src = this.src
+    clone.hidden = this.hidden
+    clone.style = { ...this.style }
+    return clone
   }
 }
 
@@ -82,6 +106,7 @@ function harness() {
   stage.ownerDocument = { createElement: (tag) => new FakeElement(tag) }
   const back = new FakeElement('img')
   const camera = new FakeElement('div')
+  stage.append(back, camera)
   const player = {
     stage,
     back,
@@ -131,6 +156,194 @@ function actor(scene, id = 'chara_1') {
 function run(scene, op, args) {
   return scene.execute({ op, args, source: 0 })
 }
+
+/** @returns {{promise: Promise<void>, resolve: () => void, reject: (error: Error) => void}} */
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+
+test('seek 集成:复用演员并只重置一次,未重放的演员在提交时清理', async () => {
+  const { scene, player } = harness()
+  player.story.actors.chara_1 = { file: '/body.png', scene: '/portrait.json' }
+  player.story.actors.chara_hidden = { file: '/body.png', scene: '/portrait.json' }
+  player.portraitScene = async () => ({
+    layers: [
+      { file: '/body.png', active: true, name: 'Pose/Body' },
+      { file: '/normal.png', active: true, name: 'Pose/FaceContent/Normal' },
+      { file: '/happy.png', active: true, name: 'Pose/FaceContent/Happy' },
+    ],
+  })
+  const commands = [
+    { op: 'bg', args: [], resource: '/bg.png', source: 0 },
+    { op: 'message', args: ['甲', '第一句'], dialogue: 0, source: 1 },
+    { op: 'charaload', args: ['chara_1'], source: 2 },
+    { op: 'charaface', args: ['chara_1', 'FaceHappy'], source: 3 },
+    { op: 'charaload', args: ['chara_hidden'], hidden: true, source: 4 },
+    { op: 'message', args: ['甲', '第二句'], dialogue: 1, source: 5 },
+  ]
+  const resets = []
+  const stops = []
+  const engine = new CommandEngine({ version: 2, commands }, {
+    reset: (options) => {
+      resets.push(options)
+      player.token += 1
+      scene.reset(options)
+      if (!options?.keepBackground) {
+        player.back.hidden = true
+        player.back.removeAttribute('src')
+      }
+    },
+    stop: () => {
+      stops.push('stop')
+      scene.reset()
+    },
+    finishSeek: () => scene.finishSeek(),
+    restoreAudio: () => {},
+    reveal: () => false,
+    execute: (action, options) => action.dialogue === undefined ? scene.execute(action, options) : true,
+  })
+
+  await engine.start()
+  assert.equal(scene.actors.has('chara_1'), false)
+  await engine.next()
+  const retainedActor = scene.actors.get('chara_1')
+  const retainedHiddenActor = scene.actors.get('chara_hidden')
+  const retainedRoot = retainedActor.el
+  let viewersDestroyed = 0
+  retainedActor.viewer = { setPaused() {}, destroy: () => { viewersDestroyed += 1 } }
+  retainedHiddenActor.viewer = { setPaused() {}, destroy: () => { viewersDestroyed += 1 } }
+  assert.equal(retainedActor.el.hidden, true)
+  assert.equal(scene.actors.get('chara_1').layers.find((layer) => layer.file === '/happy.png').el.hidden, false)
+
+  const resetCount = resets.length
+  const stopCount = stops.length
+  await engine.seek(1)
+  assert.equal(resets.length, resetCount + 1)
+  assert.equal(resets.at(-1).keepActors, true)
+  assert.equal(resets.at(-1).keepBackground, true)
+  assert.equal(stops.length, stopCount)
+  assert.equal(viewersDestroyed, 0)
+  assert.strictEqual(scene.actors.get('chara_1').el, retainedRoot)
+  assert.equal(scene.actors.get('chara_1').el.hidden, false)
+  assert.equal(scene.actors.get('chara_1').el.style.opacity, '1')
+  assert.equal(scene.actors.get('chara_hidden').el.hidden, true)
+  assert.equal(scene.actors.get('chara_1').layers.find((layer) => layer.file === '/happy.png').el.hidden, false)
+  assert.equal(scene.actors.get('chara_1').layers.find((layer) => layer.file === '/normal.png').el.hidden, true)
+  assert.equal(scene.actors.get('chara_hidden').el.style.opacity, '0')
+  assert.equal(player.back.src, '/bg.png')
+
+  await engine.seek(0)
+  assert.equal(scene.actors.has('chara_1'), false)
+  assert.equal(scene.actors.has('chara_hidden'), false)
+  assert.equal(retainedRoot.isConnected, false)
+  assert.equal(viewersDestroyed, 2)
+})
+
+test('seek 复用演员当前图层解码失败时保持隐藏并暂停 viewer', async () => {
+  const { scene, player } = harness()
+  player.story.actors.chara_1 = { file: '/broken.png', scene: '/portrait.json' }
+  player.portraitScene = async () => ({
+    layers: [
+      { file: '/broken.png', active: true, name: 'Pose/Body' },
+      { file: '/normal.png', active: true, name: 'Pose/FaceContent/Normal' },
+    ],
+  })
+  player.stage.ownerDocument.createElement = (tag) => {
+    const image = new FakeElement(tag)
+    if (tag === 'img') {
+      image.decodeImpl = (element) => element.src === '/broken.png'
+        ? Promise.reject(new Error('图片解码失败'))
+        : Promise.resolve()
+    }
+    return image
+  }
+
+  const record = await scene.actor('chara_1')
+  let paused = false
+  record.viewer = { setPaused: (value) => { paused = value } }
+  scene.reset({ keepActors: true })
+  await run(scene, 'charaload', ['chara_1'])
+
+  assert.equal(record.el.hidden, true)
+  assert.equal(record.el.style.opacity, '0')
+  assert.equal(paused, true)
+})
+
+test('场景:副图解码完成后再替换,迟到的背景不能覆盖更新资源', async () => {
+  const { scene, player } = harness()
+  const slowImage = deferred()
+  player.stage.ownerDocument.createElement = (tag) => {
+    const image = new FakeElement(tag)
+    if (tag === 'img') image.decodeImpl = (element) => element.src === '/slow.png' ? slowImage.promise : Promise.resolve()
+    return image
+  }
+
+  const first = await scene.image('slot', '/first.png')
+  const pendingImage = scene.image('slot', '/slow.png')
+  assert.strictEqual(scene.images.get('slot').el, first)
+  assert.equal(first.isConnected, true)
+  slowImage.resolve()
+  const second = await pendingImage
+  assert.strictEqual(scene.images.get('slot').el, second)
+  assert.equal(first.isConnected, false)
+
+  const slowBackground = deferred()
+  player.back.decodeImpl = (element) => element.src === '/old-bg.png' ? slowBackground.promise : Promise.resolve()
+  const pendingBackground = scene.setBackground('/old-bg.png')
+  await scene.setBackground('/new-bg.png')
+  slowBackground.resolve()
+  await pendingBackground
+  assert.equal(player.back.src, '/new-bg.png')
+})
+
+test('场景:角色表情解码后再切换,失败的图层保留当前画面', async () => {
+  const { scene, player } = harness()
+  const happyDecode = deferred()
+  player.story.actors.chara_face = { file: '/body.png', scene: '/portrait.json' }
+  player.portraitScene = async () => ({
+    layers: [
+      { file: '/body.png', active: true, name: 'Pose/Body' },
+      { file: '/normal.png', active: true, name: 'Pose/FaceContent/Normal' },
+      { file: '/happy.png', active: true, name: 'Pose/FaceContent/Happy' },
+      { file: '/sad.png', active: true, name: 'Pose/FaceContent/Sad' },
+    ],
+  })
+  player.stage.ownerDocument.createElement = (tag) => {
+    const image = new FakeElement(tag)
+    if (tag === 'img') {
+      image.decodeImpl = (element) => {
+        if (element.src === '/happy.png') return happyDecode.promise
+        if (element.src === '/sad.png') return Promise.reject(new Error('图片解码失败'))
+        return Promise.resolve()
+      }
+    }
+    return image
+  }
+
+  const record = await scene.actor('chara_face')
+  await run(scene, 'charashow', ['chara_face', '0'])
+  const normal = record.layers.find((layer) => layer.file === '/normal.png').el
+  const happy = record.layers.find((layer) => layer.file === '/happy.png').el
+  const switchFace = run(scene, 'charaface', ['chara_face', 'FaceHappy'])
+  assert.equal(normal.hidden, false)
+  assert.equal(happy.hidden, true)
+  await run(scene, 'charaface', ['chara_face', 'FaceNormal'])
+  happyDecode.resolve()
+  await switchFace
+  assert.equal(normal.hidden, false)
+  assert.equal(happy.hidden, true)
+
+  await run(scene, 'charaface', ['chara_face', 'FaceHappy'])
+  assert.equal(normal.hidden, true)
+  assert.equal(happy.hidden, false)
+
+  await run(scene, 'charaface', ['chara_face', 'FaceSad'])
+  assert.equal(happy.hidden, false)
+  assert.equal(record.layers.find((layer) => layer.file === '/sad.png').el.hidden, true)
+})
 
 test('场景:dotcamerazoom 与 dotcameramove 更新同一个相机状态', async () => {
   const { scene, camera } = harness()

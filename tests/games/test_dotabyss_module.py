@@ -3638,3 +3638,37 @@ def test_plan_delete_story_removes_tavern_episode_segments_and_their_groups(tmp_
     assert {row["key"] for row in overlay["catalog"]["stories"]} == {
         adjacent, prefix_similar,
     }
+
+
+def test_safe_generation_path_reuses_resolved_paths(tmp_path):
+    """同一路径重复解析命中缓存，不再重复 realpath。"""
+    from games.dotabyss.module import (
+        _resolved_generation_file,
+        _resolved_generation_root,
+        _safe_generation_path,
+    )
+
+    root = tmp_path / "generation"
+    (root / "assets").mkdir(parents=True)
+    (root / "assets" / "a.png").write_bytes(b"x")
+    _resolved_generation_root.cache_clear()
+    _resolved_generation_file.cache_clear()
+
+    first = _safe_generation_path(root, "assets/a.png")
+    second = _safe_generation_path(root, "assets/a.png")
+
+    assert first == second == (root / "assets" / "a.png").resolve()
+    assert _resolved_generation_root.cache_info().misses == 1
+    assert _resolved_generation_file.cache_info().hits == 1
+
+
+def test_safe_generation_path_rejects_escaping_paths(tmp_path):
+    """绝对路径、反斜杠与 .. 不得解析到代际根外。"""
+    from games.dotabyss.module import _safe_generation_path
+
+    root = tmp_path / "generation"
+    root.mkdir()
+    assert _safe_generation_path(root, "../outside.png") is None
+    assert _safe_generation_path(root, "/etc/passwd") is None
+    assert _safe_generation_path(root, "assets\\a.png") is None
+    assert _safe_generation_path(root, 42) is None

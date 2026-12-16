@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import json
 import math
 import os
 import re
 import struct
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -322,6 +324,11 @@ class DotabyssModule:
             raise ValueError(f"未知 DOTABYSS source_mode: {source_mode!r}")
         self.catalog = catalog
         self.bundle_cache_dir = Path(bundle_cache_dir) if bundle_cache_dir is not None else None
+        self._bundle_index = (
+            _BundleCacheIndex(self.bundle_cache_dir)
+            if self.bundle_cache_dir is not None
+            else None
+        )
         # 采集器的下载缓存。导出窗口场景时要读它的依赖包（图集、TMP 字体），
         # 本机 Caches 未命中时也从这里取。
         self.export_cache_dir = Path(export_cache_dir) if export_cache_dir is not None else None
@@ -925,8 +932,8 @@ class DotabyssModule:
             raise RuntimeError(f"bundle 不属于当前 DOTABYSS catalog: {name}")
         record = self.catalog.bundle_records[name]
 
-        if self.bundle_cache_dir is not None:
-            path = _bundle_cache_path(self.bundle_cache_dir, record)
+        if self._bundle_index is not None:
+            path = self._bundle_index.find(record)
             if path is not None:
                 raw = path.read_bytes()
                 try:
@@ -1461,6 +1468,36 @@ class DotabyssModule:
             payloads = _prune_unbacked_voice(payloads, root)
         return payloads
 
+    def build_derived_for_delete(
+        self, index: Any, generation_root: Path
+    ) -> dict[str, bytes]:
+        """删除后重建派生目录：存活条目未变，直接复用上一代文档。
+
+        整代重编译要为未改动的九千多条条目重新解析素材，是删除里最慢的一段。
+        删除只减少索引条目，存活条目的派生结果与上一代完全相同，后续的
+        :meth:`filter_delete_artifacts` 负责移除被删实体。只有上一代与当前索引
+        来源身份一致时才复用，否则回退整代重建。
+
+        Args:
+            index: 删除后的新代际索引。
+            generation_root: 当前游戏活树根。
+
+        Returns:
+            dict[str, bytes]: 派生相对路径到字节。
+        """
+        identity = _generation_identity(index, self.source_mode)
+        previous_catalog = _read_catalog_document(
+            Path(generation_root) / "derived" / "catalog.json"
+        )
+        if (
+            previous_catalog.get("source") != identity["source"]
+            or previous_catalog.get("source_mode") != identity["source_mode"]
+        ):
+            return self.build_derived(index, generation_root, partial=False)
+        return self._reuse_previous_derived(
+            index, generation_root, metadata_source=None
+        )
+
     def build_overlay_artifacts(
         self,
         index: Any,
@@ -1683,18 +1720,27 @@ class DotabyssModule:
         return {"files": files, "catalog": patch}
 
     def _reuse_previous_derived(
-        self, index: Any, generation_root: Path
+        self,
+        index: Any,
+        generation_root: Path,
+        *,
+        metadata_source: str | None = "previous_generation",
     ) -> dict[str, bytes]:
-        """没有本机主数据时沿用当前激活代际的派生目录。
+        """沿用当前激活代际的派生目录。
 
         官方公开清单只描述 bundle 与资源地址；角色名、衣装与剧情标题只存在于
         客户端下载的 MessagePack 主数据里。更新任务允许没有本机安装，此时派生
         目录沿用上一代内容，只把 generation/source 身份换成新索引，并在
         ``catalog.json`` 里标记 ``metadataSource=previous_generation``。
 
+        删除任务也用这份复用：存活条目的派生结果与上一代相同，只有被删实体
+        需要后续过滤；此时传 ``metadata_source=None`` 保留上一代的来源标记，
+        不把「没有主数据」的标记写进正常删除。
+
         Args:
             index: 新代际索引。
             generation_root: 写入事务的活树根（``<library_root>/<game>``）。
+            metadata_source: 写进目录的来源标记；``None`` 表示保留原值。
 
         Returns:
             dict[str, bytes]: 派生相对路径到字节。
@@ -1732,8 +1778,8 @@ class DotabyssModule:
                     document = None
                 if isinstance(document, dict):
                     document.update(identity)
-                    if relative == "catalog.json":
-                        document["metadataSource"] = "previous_generation"
+                    if relative == "catalog.json" and metadata_source is not None:
+                        document["metadataSource"] = metadata_source
                     data = _json_bytes(document)
             payloads[relative] = data
         if "catalog.json" not in payloads:
@@ -2792,37 +2838,94 @@ def _is_unity_builtin(internal_id: str) -> bool:
     return "_unitybuiltinassets_" in lowered or "_monoscripts_" in lowered
 
 
-def _bundle_cache_path(cache_root: Path, record: BundleRecord) -> Path | None:
-    """在本机 Caches 里定位 bundle 的 ``__data``。
+class _BundleCacheIndex:
+    """``Caches`` 目录的进程内索引，避免每个 bundle 都全量扫描。
 
     游戏更新会轮换 catalog 记录的缓存目录名，旧 catalog 的 ``cdn_id`` 可能已经
-    不存在，但同一个 bundle 仍按内容哈希保存在另一个一级目录下。先走 catalog
-    指定目录，未命中再按 md5 目录名在所有一级缓存目录里找。
+    不存在，但同一个 bundle 仍按内容哈希保存在另一个一级目录下。原先每次未命中
+    都遍历全部一级缓存目录，本机约 2.4 万个目录、单次约 4 秒，按包数相乘会把
+    整次更新拖成数小时。这里按需建一次 ``md5 目录名 -> 一级目录名`` 的索引，
+    之后查表 O(1)；根目录变化或负缓存过期时才重建。
 
-    Args:
-        cache_root: ``Caches`` 根目录。
-        record: catalog 里的 bundle 记录。
-
-    Returns:
-        Path | None: 存在的 ``__data`` 路径；找不到时为 ``None``。
+    索引只在内存里，进程结束即丢弃，不往游戏目录写任何文件。
 
     Complexity:
-        时间 O(#一级缓存目录)，只在实际未命中时扫描。
+        建索引时间 O(#一级缓存目录 + #二级缓存目录)；命中查询 O(1)。
     """
-    direct = cache_root / record.cdn_id / record.md5_hex / "__data"
-    if direct.is_file():
-        return direct
-    try:
-        children = list(cache_root.iterdir())
-    except OSError:
-        return None
-    for child in children:
-        if not child.is_dir():
-            continue
-        candidate = child / record.md5_hex / "__data"
-        if candidate.is_file():
-            return candidate
-    return None
+
+    #: 根目录 mtime 未变时，未命中的 md5 最多缓存这么久后允许重建。
+    RESCAN_INTERVAL_SECONDS = 300.0
+
+    def __init__(self, cache_root: Path) -> None:
+        self._root = Path(cache_root)
+        self._lock = threading.Lock()
+        self._folders: dict[str, str] | None = None
+        self._signature: tuple[int, int] | None = None
+        self._built_at = 0.0
+        self._missing: set[str] = set()
+
+    def find(self, record: BundleRecord) -> Path | None:
+        """返回 bundle 的 ``__data`` 路径；缓存里没有时返回 ``None``。"""
+        direct = self._root / record.cdn_id / record.md5_hex / "__data"
+        if direct.is_file():
+            return direct
+        with self._lock:
+            folder = self._folders_for_lookup().get(record.md5_hex)
+            if folder is None:
+                self._missing.add(record.md5_hex)
+                return None
+            candidate = self._root / folder / record.md5_hex / "__data"
+            if candidate.is_file():
+                self._missing.discard(record.md5_hex)
+                return candidate
+            self._missing.add(record.md5_hex)
+            return None
+
+    def _folders_for_lookup(self) -> dict[str, str]:
+        """按需返回索引；调用方必须持有锁。"""
+        signature = self._root_signature()
+        stale = (
+            self._folders is None
+            or signature != self._signature
+            or (
+                bool(self._missing)
+                and time.monotonic() - self._built_at >= self.RESCAN_INTERVAL_SECONDS
+            )
+        )
+        if stale:
+            self._rebuild(signature)
+        assert self._folders is not None
+        return self._folders
+
+    def _root_signature(self) -> tuple[int, int] | None:
+        """根目录的廉价指纹；不可读时返回 ``None``。"""
+        try:
+            stat = self._root.stat()
+        except OSError:
+            return None
+        return (stat.st_mtime_ns, stat.st_size)
+
+    def _rebuild(self, signature: tuple[int, int] | None) -> None:
+        """用 ``os.scandir`` 重建索引；调用方必须持有锁。"""
+        folders: dict[str, str] = {}
+        try:
+            with os.scandir(self._root) as children:
+                for child in children:
+                    if not child.is_dir():
+                        continue
+                    try:
+                        with os.scandir(child.path) as sub_children:
+                            for grandchild in sub_children:
+                                if grandchild.is_dir():
+                                    folders.setdefault(grandchild.name, child.name)
+                    except OSError:
+                        continue
+        except OSError:
+            folders = {}
+        self._folders = folders
+        self._signature = signature
+        self._built_at = time.monotonic()
+        self._missing.clear()
 
 
 def _validate_unityfs(raw: bytes, name: str) -> None:
@@ -4632,6 +4735,21 @@ def _entry_files(entry: Any) -> list[Any]:
     return list(value) if isinstance(value, (list, tuple)) else []
 
 
+@functools.lru_cache(maxsize=64)
+def _resolved_generation_root(root: Path) -> Path:
+    """解析代际根目录，同一代际内复用。
+
+    代际目录一经发布不再改写，重复 realpath 只是浪费系统调用。
+    """
+    return root.resolve()
+
+
+@functools.lru_cache(maxsize=65536)
+def _resolved_generation_file(base: Path, relative: str) -> Path:
+    """把已校验的 POSIX 相对路径解析到代际根内，按路径复用。"""
+    return base.joinpath(*PurePosixPath(relative).parts).resolve()
+
+
 def _safe_generation_path(root: Path, relative: Any) -> Path | None:
     """把索引中的 POSIX 相对路径解析到代际根内。"""
     if not isinstance(relative, str) or not relative or "\\" in relative:
@@ -4639,8 +4757,8 @@ def _safe_generation_path(root: Path, relative: Any) -> Path | None:
     pure = PurePosixPath(relative)
     if pure.is_absolute() or any(part in {"", ".", ".."} for part in pure.parts):
         return None
-    base = root.resolve()
-    path = base.joinpath(*pure.parts).resolve()
+    base = _resolved_generation_root(root)
+    path = _resolved_generation_file(base, relative)
     try:
         path.relative_to(base)
     except ValueError:
@@ -4654,8 +4772,10 @@ def _usable_material(entry: Any, root: Path, roles: frozenset[str]) -> bool:
         return False
     for file_record in _entry_files(entry):
         role = str(_value(file_record, "role", ""))
+        if role not in roles:
+            continue
         path = _safe_generation_path(root, _value(file_record, "path", None))
-        if role in roles and path is not None and path.is_file():
+        if path is not None and path.is_file():
             expected_size = _value(file_record, "bytes", None)
             # 增量观看清单只保留路径，字节数记 0；0 与缺失一样按未知处理，
             # 否则上一轮下载的立绘、语音在下一轮目录重建时会被当成不可用。

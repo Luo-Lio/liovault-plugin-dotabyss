@@ -125,6 +125,10 @@ export class StoryScene {
     // 演出特效按槽位存宿主；与 ``images``（副图）分开，避免同名的槽位互顶。
     this.prefabs = new Map()
     this.loaded = new Map()
+    this.seekActors = null
+    this.resourceEpoch = 0
+    this.imageRevisions = new Map()
+    this.backgroundRevision = 0
     this.root = element(player.stage.ownerDocument, 'div', 'dotabyss-actors')
     this.imagesRoot = element(player.stage.ownerDocument, 'div', 'dotabyss-scene-images')
     this.effects = element(player.stage.ownerDocument, 'div', 'dotabyss-effects')
@@ -144,18 +148,58 @@ export class StoryScene {
    * 清空舞台并复位相机与背景位置。
    * @returns {void}
    */
-  reset() {
+  reset({ keepActors = false } = {}) {
+    this.resourceEpoch += 1
+    this.backgroundRevision += 1
     this.snapshot?.remove()
     this.snapshot = null
-    for (const actor of this.actors.values()) {
-      actor.viewer?.destroy?.()
-      actor.viewer = null
-      actor.el.remove()
+    this.seekActors = keepActors ? new Set(this.actors.keys()) : null
+    for (const [id, actor] of this.actors) {
+      if (keepActors) {
+        actor.token = this.player.token
+        actor.faceRevision = (actor.faceRevision ?? 0) + 1
+        actor.viewer?.setPaused?.(true)
+        actor.el.hidden = true
+        actor.el.style.opacity = '0'
+        actor.el.style.filter = ''
+        actor.body.style.filter = ''
+        Object.assign(actor, {
+          x: 0,
+          y: 0,
+          scale: 1,
+          scaleX: 1,
+          scaleY: 1,
+          facing: 1,
+          rotation: 0,
+          offsetX: 0,
+          offsetY: 0,
+          face: 'Normal',
+          closed: false,
+          pose: 0,
+        })
+        actor.maskLeft = 1536
+        actor.maskRight = 1536
+        actor.maskWidth = 3072
+        for (const layer of actor.layers) {
+          layer.el.hidden = true
+          layer.el.style.translate = ''
+          layer.el.style.scale = ''
+          layer.el.style.clipPath = ''
+        }
+        if (actor.spineBox) actor.spineBox.el.style.clipPath = ''
+        this.place(actor, 0, true)
+      } else {
+        actor.viewer?.destroy?.()
+        actor.viewer = null
+        actor.el.remove()
+        this.actors.delete(id)
+      }
     }
     for (const image of this.images.values()) image.el.remove()
     for (const prefab of this.prefabs.values()) prefab.destroy()
-    this.actors.clear()
+    if (!keepActors) this.actors.clear()
     this.images.clear()
+    this.imageRevisions.clear()
     this.prefabs.clear()
     this.imagesRoot.replaceChildren()
     this.effects.replaceChildren()
@@ -176,13 +220,40 @@ export class StoryScene {
     this.player.camera.style.opacity = '1'
   }
 
+  /** 清理 seek 重放过程中未再次载入的演员。 @returns {void} */
+  finishSeek() {
+    if (!this.seekActors) return
+    for (const id of this.seekActors) this.removeActor(id)
+    this.seekActors = null
+  }
+
+  /** @param {string} id - 演员槽位。 @returns {void} 移除演员并销毁 viewer。 */
+  removeActor(id) {
+    const actor = this.actors.get(id)
+    if (!actor) return
+    const emotionKey = `emotion:${id}`
+    this.imageRevisions.set(emotionKey, (this.imageRevisions.get(emotionKey) ?? 0) + 1)
+    this.images.get(emotionKey)?.el.remove()
+    this.images.delete(emotionKey)
+    actor.viewer?.destroy?.()
+    actor.viewer = null
+    actor.el.remove()
+    this.actors.delete(id)
+    this.seekActors?.delete(id)
+  }
+
   /**
    * 载入一个角色槽位；同一槽位只建一次。
    * @param {string} id - 槽位名，如 ``chara_1``。
    * @returns {Promise<object|null>} 角色句柄；缺素材时返回 null。
    */
   async actor(id) {
-    if (this.actors.has(id)) return this.actors.get(id)
+    if (this.actors.has(id)) {
+      const actor = this.actors.get(id)
+      if (this.seekActors?.has(id)) actor.seekReused = true
+      this.seekActors?.delete(id)
+      return actor
+    }
     const spec = this.player.story?.actors?.[id]
     if (!spec?.file && !spec?.spine) return null
     const token = this.player.token
@@ -207,6 +278,9 @@ export class StoryScene {
       if (token !== this.player.token) return null
     }
     const actor = {
+      id,
+      token,
+      faceRevision: 0,
       el: root,
       body,
       x: 0,
@@ -242,7 +316,7 @@ export class StoryScene {
       body.append(container)
       actor.spineBox = { el: container, x: -spineWidth / 2, width: spineWidth }
 
-      const isCurrent = () => token === this.player.token && this.actors.get(id) === actor
+      const isCurrent = () => actor.token === this.player.token && this.actors.get(id) === actor
       const noteSpine = (reason) => this.player.onSpineNotice?.(reason instanceof Error ? reason.message : String(reason))
       const addFallback = async (reason) => {
         if (!isCurrent()) return
@@ -328,7 +402,7 @@ export class StoryScene {
     } else if (spec.file) {
       this.addPortraitLayers(actor, spec, sceneData, doc, height)
     }
-    this.face(actor)
+    await this.face(actor)
     this.place(actor, 0, true)
     return actor
   }
@@ -392,12 +466,27 @@ export class StoryScene {
   /**
    * 幂等地设置立绘图层资源地址。
    * @param {object} layer - 图层记录。
-   * @returns {void}
+   * @returns {Promise<boolean>} 解码成功时返回 true。
    */
   ensureLayerLoaded(layer) {
-    if (layer.loaded || !layer.file) return
+    if (layer.loaded) return Promise.resolve(true)
+    if (layer.ready) return layer.ready
+    if (!layer.file) return Promise.resolve(false)
     layer.el.src = this.player.asset(layer.file)
-    layer.loaded = true
+    if (typeof layer.el.decode !== 'function') {
+      layer.loaded = true
+      return Promise.resolve(true)
+    }
+    layer.ready = Promise.resolve()
+      .then(() => layer.el.decode())
+      .then(() => {
+        layer.loaded = true
+        return true
+      }, () => false)
+      .finally(() => {
+        if (!layer.loaded) layer.ready = null
+      })
+    return layer.ready
   }
 
   /**
@@ -423,9 +512,13 @@ export class StoryScene {
   /**
    * 按表情与姿势切换图层显隐。
    * @param {object} actor - 角色。
-   * @returns {void}
+   * @param {{loadWhileHidden?: boolean}} [options] - 演员隐藏时是否先准备资源。
+   * @returns {Promise<boolean>} 切换成功时返回 true。
    */
-  face(actor) {
+  async face(actor, { loadWhileHidden = false } = {}) {
+    const revision = (actor.faceRevision ?? 0) + 1
+    actor.faceRevision = revision
+    const visible = []
     for (const layer of actor.layers) {
       const faceMatch = /\/FaceContent\/([^/]+)(\/Closed)?$/u.exec(layer.name)
       const poseMatch = /\/Pose(\d+)?\//u.exec(layer.name)
@@ -435,10 +528,17 @@ export class StoryScene {
         show = faceMatch[1] === actor.face && (actor.closed ? Boolean(faceMatch[2]) || !closedLayer : !faceMatch[2])
       }
       if (poseMatch && number(poseMatch[1]) !== actor.pose) show = false
-      layer.el.hidden = !show
-      // 隐藏角色只更新图层状态；登台时才为当前可见图层发起请求。
-      if (show && !actor.el.hidden) this.ensureLayerLoaded(layer)
+      if (show) visible.push(layer)
     }
+    // 先解码当前姿势的图层，再原子切显隐；切图时旧图仍留在屏幕上。
+    if (!actor.el.hidden || loadWhileHidden) {
+      const ready = await Promise.all(visible.map((layer) => this.ensureLayerLoaded(layer)))
+      if (ready.some((loaded) => !loaded)) return false
+    }
+    if (revision !== actor.faceRevision || (actor.id && this.actors.get(actor.id) !== actor)) return false
+    const visibleSet = new Set(visible)
+    for (const layer of actor.layers) layer.el.hidden = !visibleSet.has(layer)
+    return true
   }
 
   /**
@@ -517,7 +617,10 @@ export class StoryScene {
    */
   async image(id, path, { hidden = false, effect = false, opacity = 1 } = {}) {
     if (!path) return null
-    this.images.get(id)?.el.remove()
+    const epoch = this.resourceEpoch
+    const revision = (this.imageRevisions.get(id) ?? 0) + 1
+    this.imageRevisions.set(id, revision)
+    const previous = this.images.get(id)
     const doc = this.player.stage.ownerDocument
     const image = element(doc, 'img', 'dotabyss-scene-image')
     image.src = this.player.asset(path)
@@ -532,9 +635,56 @@ export class StoryScene {
       objectFit: effect ? 'contain' : 'cover',
       opacity: String(Math.max(0, Math.min(1, opacity))),
     })
+    if (typeof image.decode === 'function') {
+      try {
+        await image.decode()
+      } catch {
+        image.remove()
+        return previous?.el ?? null
+      }
+    }
+    if (epoch !== this.resourceEpoch || this.imageRevisions.get(id) !== revision) {
+      image.remove()
+      return this.images.get(id)?.el ?? null
+    }
     ;(effect ? this.effects : this.imagesRoot).append(image)
     this.images.set(id, { el: image, x: 0, y: 0, sx: 1, sy: 1 })
+    previous?.el.remove()
     return image
+  }
+
+  /** @param {string} path - 背景相对路径。 @returns {Promise<void>} 等待解码后替换背景。 */
+  async setBackground(path) {
+    const player = this.player
+    const previous = player.back
+    const token = player.token
+    const epoch = this.resourceEpoch
+    const revision = ++this.backgroundRevision
+    const image = previous.cloneNode(false)
+    const source = player.asset(path)
+    image.hidden = false
+    image.src = source
+    if (typeof image.decode === 'function') {
+      try {
+        await image.decode()
+      } catch {
+        image.remove()
+        return
+      }
+    }
+    if (token !== player.token || epoch !== this.resourceEpoch || revision !== this.backgroundRevision) {
+      image.remove()
+      return
+    }
+    if (typeof previous.replaceWith === 'function') {
+      previous.replaceWith(image)
+      player.back = image
+    } else {
+      image.remove()
+      previous.src = source
+      previous.hidden = false
+    }
+    if (player.seekRebuilding) player.seekBackgroundTouched = true
   }
 
   /**
@@ -646,11 +796,24 @@ export class StoryScene {
     if (['live2dinit', 'initend', 'cleanskip'].includes(op)) return true
     if (op === 'charaload' || op === 'objectload') {
       const actor = await this.actor(a[0])
-      // 载入只准备素材；显隐由 `charashow`/`charahide` 决定。`hidden` 字段
-      // 只在少数命令里出现，给出时按它设初值。
-      if (actor && action.hidden !== undefined) {
-        actor.el.hidden = Boolean(action.hidden)
-        if (!actor.el.hidden) this.face(actor)
+      const seekReused = Boolean(actor?.seekReused)
+      if (seekReused) actor.seekReused = false
+      // 通常载入只准备素材，显隐由 `charashow`/`charahide` 决定；`hidden`
+      // 字段存在时按它设初值。seek 复用演员且未指定时，恢复新建语义为可见。
+      if (actor && action.hidden !== undefined && action.hidden) {
+        actor.el.hidden = true
+        if (seekReused) actor.el.style.opacity = '0'
+        actor.viewer?.setPaused?.(true)
+      } else if (actor && (action.hidden !== undefined || seekReused)) {
+        if (await this.face(actor, { loadWhileHidden: actor.el.hidden })) {
+          actor.el.hidden = false
+          if (seekReused) actor.el.style.opacity = '1'
+          actor.viewer?.setPaused?.(false)
+        } else if (seekReused) {
+          actor.el.hidden = true
+          actor.el.style.opacity = '0'
+          actor.viewer?.setPaused?.(true)
+        }
       }
       return true
     }
@@ -668,10 +831,16 @@ export class StoryScene {
       // ``chara*`` 分支之前，否则会落到未实现计数里。
       const actor = this.actors.get(a[0])
       if (actor) {
-        actor.el.hidden = op === 'objecthide'
-        actor.el.style.opacity = op === 'objecthide' ? '0' : '1'
-        if (op === 'objectshow') this.face(actor)
-        else this.applyMask(actor, 1536, 1536)
+        if (op === 'objecthide') {
+          actor.el.hidden = true
+          actor.el.style.opacity = '0'
+          actor.viewer?.setPaused?.(true)
+          this.applyMask(actor, 1536, 1536)
+        } else if (await this.face(actor, { loadWhileHidden: actor.el.hidden })) {
+          actor.el.hidden = false
+          actor.el.style.opacity = '1'
+          actor.viewer?.setPaused?.(false)
+        }
       }
       return true
     }
@@ -697,22 +866,30 @@ export class StoryScene {
       } else if (op === 'charaface') {
         if (/^Face/u.test(a[1])) actor.face = a[1].slice(4)
         else if (/^Eye/u.test(a[1])) actor.closed = /Clos|Shut/iu.test(a[1])
-        this.face(actor)
+        await this.face(actor)
       } else if (op === 'charapose') {
         actor.pose = Math.max(0, number(a[1]) - 1)
-        this.face(actor)
+        await this.face(actor)
       } else if (op === 'charaitem') {
         for (const layer of actor.layers.filter((item) => /Item/u.test(item.name))) {
           layer.el.style.translate = `${px(number(a[1]))} ${px(-number(a[2]))}`
           layer.el.style.scale = String(number(a[3], 1))
         }
       } else if (['charashow', 'charashowalpha', 'charahide'].includes(op)) {
+        if (op !== 'charahide') {
+          actor.viewer?.setPaused?.(false)
+          const wasHidden = actor.el.hidden
+          if (!await this.face(actor, { loadWhileHidden: wasHidden }) && wasHidden) {
+            actor.viewer?.setPaused?.(true)
+            return true
+          }
+        }
         actor.el.hidden = false
         player.camera.hidden = false
-        if (op !== 'charahide') this.face(actor)
         const opacity = op === 'charahide' ? 0 : op === 'charashowalpha' ? number(a[1], 1) : 1
         await player.animate(actor.el, { opacity: String(opacity) }, number(a[op === 'charashowalpha' ? 2 : 1]), instant)
         actor.el.hidden = opacity === 0
+        actor.viewer?.setPaused?.(actor.el.hidden)
         // 隐藏等于离场：再次登台时遮罩复位全开。脚本在需要裁剪时会在
         // 登台后或登台前显式发 charaMask，不依赖跨隐藏周期的旧窗口。
         if (op === 'charahide') this.applyMask(actor, 1536, 1536)
@@ -727,6 +904,7 @@ export class StoryScene {
       } else if (op === 'charaemo' || op === 'objectemo') {
         if (action.resource) {
           const key = `emotion:${a[0]}`
+          this.imageRevisions.set(key, (this.imageRevisions.get(key) ?? 0) + 1)
           this.images.get(key)?.el.remove()
           const doc = player.stage.ownerDocument
           const host = element(doc, 'div', 'dotabyss-emotion')
@@ -768,13 +946,7 @@ export class StoryScene {
       return true
     }
     if (op === 'objectdelete') {
-      const actor = this.actors.get(a[0])
-      if (actor) {
-        actor.viewer?.destroy?.()
-        actor.viewer = null
-        actor.el.remove()
-        this.actors.delete(a[0])
-      }
+      this.removeActor(a[0])
       const prefab = this.prefabs.get(a[0])
       if (prefab) {
         prefab.destroy()
@@ -933,8 +1105,7 @@ export class StoryScene {
     }
     if (op === 'bg') {
       if (!action.resource) return true
-      player.back.src = player.asset(action.resource)
-      player.back.hidden = false
+      await this.setBackground(action.resource)
       return true
     }
     if (op === 'subimage') {
@@ -951,6 +1122,7 @@ export class StoryScene {
       return true
     }
     if (op === 'subimagedelete') {
+      this.imageRevisions.set(a[0], (this.imageRevisions.get(a[0]) ?? 0) + 1)
       const image = this.images.get(a[0])
       image?.el.remove()
       this.images.delete(a[0])
@@ -962,6 +1134,7 @@ export class StoryScene {
         prefab.destroy()
         this.prefabs.delete(a[0])
       }
+      this.imageRevisions.set(a[0], (this.imageRevisions.get(a[0]) ?? 0) + 1)
       const image = this.images.get(a[0])
       image?.el.remove()
       this.images.delete(a[0])

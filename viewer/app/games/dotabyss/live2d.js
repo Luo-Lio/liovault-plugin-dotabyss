@@ -40,6 +40,34 @@ const FRAME_WIDTH = 1920
 const FRAME_HEIGHT = 1080
 /** 原生画布的参考高度；模型自己的画布高度按它归一化取景框。 */
 const AUTHORING_HEIGHT = 1696
+
+/**
+ * 计算模型在 16:9 取景框中的 cover 位置。
+ * @param {{width: number, height: number}} model - 模型原始尺寸。
+ * @param {{width: number, height: number}} viewport - 舞台尺寸。
+ * @param {number} [frameScale=1] - 取景缩放。
+ * @returns {{scale: number, x: number, y: number}|null} 无效尺寸返回 null。
+ */
+export function live2dFrameFit(model, viewport, frameScale = 1) {
+  const modelWidth = Number(model?.width)
+  const modelHeight = Number(model?.height)
+  const width = Number(viewport?.width)
+  const height = Number(viewport?.height)
+  if (![modelWidth, modelHeight, width, height].every(Number.isFinite)
+    || modelWidth <= 0 || modelHeight <= 0 || width <= 0 || height <= 0) return null
+  const zoom = Number.isFinite(frameScale)
+    ? Math.min(3, Math.max(0.25, frameScale))
+    : 1
+  const ratio = modelHeight / AUTHORING_HEIGHT
+  const frameWidth = FRAME_WIDTH * ratio
+  const frameHeight = FRAME_HEIGHT * ratio
+  const scale = Math.max(width / frameWidth, height / frameHeight) * zoom
+  return {
+    scale,
+    x: (width - modelWidth * scale) / 2,
+    y: (height - modelHeight * scale) / 2,
+  }
+}
 /**
  * 动态 CG 的渲染帧率上限。
  *
@@ -851,13 +879,11 @@ export class LiveStage {
     this.sizeKey = key
     this.app.renderer.resize(width, height)
     const size = { width: this.model.internalModel.width, height: this.model.internalModel.height }
-    if (!size.width || !size.height) return
     // 原生画布含动作过冲；按 1920×1080 的中央取景框铺满，避免露出未完成的边缘。
-    const ratio = size.height / AUTHORING_HEIGHT
-    const frame = { width: FRAME_WIDTH * ratio, height: FRAME_HEIGHT * ratio }
-    const scale = Math.max(width / frame.width, height / frame.height) * this.frameScale
-    this.model.scale.set(scale)
-    this.model.position.set((width - size.width * scale) / 2, (height - size.height * scale) / 2)
+    const fit = live2dFrameFit(size, { width, height }, this.frameScale)
+    if (!fit) return
+    this.model.scale.set(fit.scale)
+    this.model.position.set(fit.x, fit.y)
   }
 }
 

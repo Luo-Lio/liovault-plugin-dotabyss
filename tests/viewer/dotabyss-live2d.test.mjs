@@ -1,12 +1,30 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { LIVE2D_FRAME_PIXELS } from '../../viewer/app/core/playback-settings.js'
-import { familyOf, hideDrawables, MotionTracks, renderResolution, sampleChannel, shadedDrawables } from '../../viewer/app/games/dotabyss/live2d.js'
+import { familyOf, hideDrawables, live2dFrameFit, MotionTracks, renderResolution, sampleChannel, shadedDrawables } from '../../viewer/app/games/dotabyss/live2d.js'
 import { buildProfiles, orderedDrawables } from '../../viewer/app/games/dotabyss/live2d-materials.js'
 import { parseCatalog, parseLive2d, parsePerformance } from '../../viewer/app/games/dotabyss/dotabyss-catalog.js'
 
 const SOURCE = { asset_version: 'v1', catalog_hash: 'a'.repeat(64) }
 const EXPECTED = { generation: 'g0001', source: SOURCE }
+
+test('Live2D 取景:16:9 cover 数学居中,缩放只改变取景范围', () => {
+  const model = { width: 2200, height: 1696 }
+  const viewport = { width: 960, height: 540 }
+  const base = live2dFrameFit(model, viewport)
+  const zoomedOut = live2dFrameFit(model, viewport, 0.5)
+  const zoomedIn = live2dFrameFit(model, viewport, 2)
+
+  assert.ok(Math.abs(base.scale - 0.5) < 1e-9)
+  assert.ok(Math.abs(base.x + 70) < 1e-9)
+  assert.ok(Math.abs(base.y + 154) < 1e-9)
+  assert.ok(Math.abs(zoomedOut.scale - base.scale * 0.5) < 1e-9)
+  assert.ok(Math.abs(zoomedIn.scale - base.scale * 2) < 1e-9)
+  assert.ok(Math.abs(zoomedOut.x - (viewport.width - model.width * zoomedOut.scale) / 2) < 1e-9)
+  assert.equal(live2dFrameFit(model, viewport, Number.NaN).scale, base.scale)
+  assert.equal(live2dFrameFit({ width: 0, height: 1 }, viewport), null)
+  assert.equal(live2dFrameFit(model, { width: 960, height: 0 }), null)
+})
 
 /** @param {object} [changes] - 覆盖字段。@returns {object} 一份形状完整的模型文档。 */
 function modelDoc(changes = {}) {
