@@ -73,6 +73,11 @@ test('剧情:当前章节可按需下载未完成的剧情素材', () => {
   assert.match(css, /\.pa-ep-download-story:disabled/u)
 })
 
+test('角色详情:剧情下载菜单展开时不被按钮组裁切', () => {
+  assert.match(html, /id="paDetailDownloads"[\s\S]{0,1200}?id="paDlStoryMenu"[\s\S]{0,400}?id="paDlStoryAll"[\s\S]{0,200}?id="paDlStoryR18"/u)
+  assert.match(css, /\.pa-dl-cluster:has\(> \.pa-dl-menu:not\(\[hidden\]\)\)\s*\{\s*overflow:\s*visible;\s*\}/u)
+})
+
 test('剧情:进入角色剧情标签不默认起播,切走时停掉播放器', () => {
   assert.match(js, /charPlayer\?\.setQueue\(character\.stories, 0, \{[\s\S]{0,400}?\}, \{ autoplay: false \}\)/u)
   assert.match(js, /onTabChange: \(tab, previous\) => \{\s*if \(previous === 'story' && tab !== 'story'\) charPlayer\?\.stop\(\)/u)

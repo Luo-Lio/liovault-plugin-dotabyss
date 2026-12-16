@@ -1094,6 +1094,8 @@ html.is-theming * { transition-duration: var(--pa-t-theme); }
   border: 1px solid var(--pa-line); border-radius: 999px; overflow: hidden;
   background: var(--pa-panel);
 }
+/* 剧情下拉菜单绝对定位在按钮组下方；展开时放开裁切，避免被胶囊容器整块隐藏。 */
+.pa-dl-cluster:has(> .pa-dl-menu:not([hidden])) { overflow: visible; }
 .pa-dl-label {
   padding: 0 11px; font-family: var(--pa-mono); font-size: 9px;
   letter-spacing: .12em; color: var(--pa-ink-3); text-transform: uppercase;
