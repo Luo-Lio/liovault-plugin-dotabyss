@@ -15,6 +15,8 @@ from tools.build_seed import (
     UI_ENTRY_KEY,
     build_seed,
     demote_unplayable_stories,
+    remap_strings,
+    resolve_icon_paths,
     strip_seed_voice,
 )
 
@@ -276,3 +278,38 @@ def test_publish_seed_marks_metadata_incomplete_and_copies_files(tmp_path):
     assert (
         target_library / "dotabyss" / "assets" / "ui" / "11111111" / "window.json"
     ).read_bytes() == b"ui-0"
+
+
+def test_resolve_icon_paths_remaps_unique_same_name():
+    """同名图标在索引里唯一时,快照改用索引路径。"""
+    old = "assets/icon/aaaa/Icon.png"
+    new = "assets/icon/bbbb/Icon.png"
+    resolved, remap = resolve_icon_paths(
+        {old, "assets/icon/cccc/Other.png"},
+        {new, "assets/icon/cccc/Other.png"},
+    )
+    assert resolved == {new, "assets/icon/cccc/Other.png"}
+    assert remap == {old: new}
+
+
+def test_resolve_icon_paths_keeps_unknown_and_ambiguous():
+    """找不到同名文件或有多个候选时保持原路径,交给后续检查报缺。"""
+    old = "assets/icon/aaaa/Icon.png"
+    resolved, remap = resolve_icon_paths(
+        {old, "assets/icon/dddd/Missing.png"},
+        {"assets/icon/bbbb/Icon.png", "assets/icon/cccc/Icon.png"},
+    )
+    assert resolved == {old, "assets/icon/dddd/Missing.png"}
+    assert remap == {}
+
+
+def test_remap_strings_replaces_only_exact_values():
+    """只替换完全相等的字符串值,不改前缀相同的其它路径。"""
+    old = "assets/icon/aaaa/Icon.png"
+    new = "assets/icon/bbbb/Icon.png"
+    document = {"a": [old, old + ".bak"], "b": {"c": old}, "d": 1}
+    assert remap_strings(document, {old: new}) == {
+        "a": [new, old + ".bak"],
+        "b": {"c": new},
+        "d": 1,
+    }

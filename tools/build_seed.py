@@ -6,7 +6,7 @@ import argparse
 import copy
 import json
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
@@ -156,6 +156,55 @@ def collect_icon_paths(catalog: Mapping[str, Any]) -> set[str]:
                         )
                     )
     return paths
+
+
+def resolve_icon_paths(
+    icon_paths: set[str], indexed_paths: set[str]
+) -> tuple[set[str], dict[str, str]]:
+    """把不在索引里的图标路径按同名文件对齐到激活索引。
+
+    目录快照可能沿用上一代的皮肤变体图标路径，而激活索引里同名图标已有
+    新的内容寻址路径。只在同名候选唯一时重映射；找不到或有歧义时原样保留，
+    由调用方继续报缺，不猜。
+
+    Args:
+        icon_paths: 目录引用的图标路径。
+        indexed_paths: 激活索引登记的全部文件路径。
+
+    Returns:
+        tuple[set[str], dict[str, str]]: 对齐后的路径集合，以及旧路径到新路径的映射。
+
+    复杂度:
+        时间 O(图标数 + 索引路径数)，空间同阶。
+    """
+    by_name: dict[str, list[str]] = {}
+    for path in indexed_paths:
+        if path.startswith("assets/icon/"):
+            by_name.setdefault(PurePosixPath(path).name, []).append(path)
+    resolved: set[str] = set()
+    remap: dict[str, str] = {}
+    for path in icon_paths:
+        if path in indexed_paths:
+            resolved.add(path)
+            continue
+        candidates = by_name.get(PurePosixPath(path).name, [])
+        if len(candidates) == 1:
+            remap[path] = candidates[0]
+            resolved.add(candidates[0])
+        else:
+            resolved.add(path)
+    return resolved, remap
+
+
+def remap_strings(value: Any, remap: Mapping[str, str]) -> Any:
+    """递归替换文档里恰好等于旧路径的字符串值。"""
+    if isinstance(value, Mapping):
+        return {key: remap_strings(child, remap) for key, child in value.items()}
+    if isinstance(value, list):
+        return [remap_strings(child, remap) for child in value]
+    if isinstance(value, str):
+        return remap.get(value, value)
+    return value
 
 
 def _relative_ui(value: Any, label: str) -> str:
@@ -328,6 +377,16 @@ def build_seed(
         for file_record in entry["files"]
         if isinstance(file_record, Mapping)
     }
+    icon_paths, icon_remap = resolve_icon_paths(icon_paths, indexed_paths)
+    if icon_remap:
+        # 目录里沿用旧路径、索引里已有同名新路径时,快照跟着索引走;
+        # 只改快照,不动资源库。
+        snapshot_catalog = remap_strings(snapshot_catalog, icon_remap)
+        print(
+            "警告: 图标路径已按同名文件对齐到激活索引: "
+            + ", ".join(f"{old} -> {new}" for old, new in sorted(icon_remap.items())),
+            file=sys.stderr,
+        )
     for label, selected in (("图标", icon_paths), ("界面", ui_paths)):
         missing_index = sorted(selected - indexed_paths)
         if missing_index:
