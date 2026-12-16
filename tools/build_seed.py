@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
+import os
 import sys
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
@@ -331,6 +333,80 @@ def _resolve_catalog(
     )
 
 
+def _source_identity(source: Mapping[str, Any]) -> tuple[str, str]:
+    """读取激活索引的源身份，缺失或格式不对时拒绝生成。"""
+    asset_version = source.get("asset_version")
+    if not isinstance(asset_version, str) or not asset_version:
+        raise BuildSeedError("激活索引 source.asset_version 缺失或不是字符串")
+    catalog_hash = source.get("catalog_hash")
+    if (
+        not isinstance(catalog_hash, str)
+        or len(catalog_hash) != 64
+        or any(ch not in "0123456789abcdef" for ch in catalog_hash)
+    ):
+        raise BuildSeedError("激活索引 source.catalog_hash 不是 64 位小写 SHA-256")
+    return asset_version, catalog_hash
+
+
+def _validate_download_identity(
+    download_doc: Mapping[str, Any],
+    *,
+    asset_version: str,
+    catalog_hash: str,
+    download_index: Path,
+) -> None:
+    """要求下载清单与激活索引属于同一资源版本与同一份 catalog。"""
+    game = download_doc.get("game")
+    if game != GAME:
+        raise BuildSeedError(
+            f"下载清单 game={game!r} 与插件游戏 {GAME!r} 不一致: {download_index}"
+        )
+    version = download_doc.get("source_asset_version", download_doc.get("asset_version"))
+    if version != asset_version:
+        raise BuildSeedError(
+            f"下载清单资源版本 {version!r} 与激活索引 {asset_version!r} 不一致："
+            f"{download_index}。请确认 --download-index 指向活动存储根，"
+            "而不是旧的 data/index 残留。"
+        )
+    digest = download_doc.get("catalog_hash")
+    if digest != catalog_hash:
+        raise BuildSeedError(
+            f"下载清单 catalog_hash {digest!r} 与激活索引 {catalog_hash!r} 不一致："
+            f"{download_index}"
+        )
+
+
+def _validate_catalog_digest(
+    catalogs: list[tuple[str, Path]],
+    *,
+    expected: str,
+    download_index: Path,
+) -> None:
+    """核对实际 catalog 字节与索引 source.catalog_hash 一致。
+
+    基础 catalog 直接计算 SHA-256；同时提供补充 catalog 时与采集器一致，
+    按 ``基础字节 + NUL + 补充字节`` 计算组合摘要，避免同名缓存文件过期混入。
+    """
+    if not catalogs:
+        raise BuildSeedError("下载清单没有声明可用的 catalog 文件")
+    if len(catalogs) > 2:
+        raise BuildSeedError(f"下载清单声明了过多 catalog 文件: {download_index}")
+    payloads: list[bytes] = []
+    for _name, path in catalogs:
+        try:
+            payloads.append(path.read_bytes())
+        except OSError as exc:
+            raise BuildSeedError(f"无法读取 catalog {path}: {exc}") from None
+    material = payloads[0] if len(payloads) == 1 else payloads[0] + b"\0" + payloads[1]
+    actual = hashlib.sha256(material).hexdigest()
+    if actual != expected:
+        names = ", ".join(str(path) for _name, path in catalogs)
+        raise BuildSeedError(
+            f"catalog 内容 SHA-256 {actual} 与激活索引 source.catalog_hash {expected} "
+            f"不一致（{names}）；下载清单: {download_index}"
+        )
+
+
 def build_seed(
     library_root: Path,
     download_index: Path,
@@ -351,6 +427,7 @@ def build_seed(
     source = index_doc.get("source")
     if not isinstance(source, Mapping):
         raise BuildSeedError("激活索引缺少 source 对象")
+    asset_version, catalog_hash = _source_identity(source)
 
     derived_root = game_root / "derived"
     catalog_path = derived_root / "catalog.json"
@@ -406,6 +483,12 @@ def build_seed(
     download_doc = _read_json(download_index, "下载清单")
     if not isinstance(download_doc, Mapping):
         raise BuildSeedError(f"{download_index} 必须是 JSON 对象")
+    _validate_download_identity(
+        download_doc,
+        asset_version=asset_version,
+        catalog_hash=catalog_hash,
+        download_index=download_index,
+    )
     catalogs: list[tuple[str, Path]] = []
     for field, label in (
         ("catalog_file", "基础 catalog"),
@@ -426,6 +509,11 @@ def build_seed(
                 ),
             )
         )
+    _validate_catalog_digest(
+        catalogs,
+        expected=catalog_hash,
+        download_index=download_index,
+    )
 
     try:
         snapshot_index = strip_index(index_doc, icon_paths | ui_paths)
@@ -455,9 +543,17 @@ def build_seed(
 
 
 def _defaults() -> tuple[Path, Path, Path, Path]:
-    library_root = MAIN_ROOT.parent / "data" / "library-root"
-    download_index = MAIN_ROOT.parent / "data" / "index" / GAME / f"{GAME}.download.json"
-    catalog_cache = MAIN_ROOT.parent / "data" / "cache" / GAME
+    """定位活动存储根下的库、下载清单与 catalog 缓存。
+
+    源码工作区的存储根是仓库根的 ``data``，其下依次是 ``library-root`` 与
+    ``data/{index,cache}``；设置 ``DSV_STORAGE_ROOT`` 时改用该存储根。
+    迁移前的 ``data/index`` 与 ``data/cache`` 是残留目录，不再作为默认输入。
+    """
+    override = os.environ.get("DSV_STORAGE_ROOT", "").strip()
+    storage_root = Path(override).expanduser() if override else MAIN_ROOT.parent / "data"
+    library_root = storage_root / "library-root"
+    download_index = storage_root / "data" / "index" / GAME / f"{GAME}.download.json"
+    catalog_cache = storage_root / "data" / "cache" / GAME
     out = PLUGIN_ROOT / GAME / "seed"
     return library_root, download_index, catalog_cache, out
 

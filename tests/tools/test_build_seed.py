@@ -10,9 +10,11 @@ from pathlib import Path
 import pytest
 
 from core.library.seed import publish_seed
+import tools.build_seed as build_seed_module
 from tools.build_seed import (
     BuildSeedError,
     UI_ENTRY_KEY,
+    _defaults,
     build_seed,
     demote_unplayable_stories,
     remap_strings,
@@ -21,7 +23,10 @@ from tools.build_seed import (
 )
 
 
-SOURCE = {"asset_version": "14834", "catalog_hash": "a" * 64}
+BASE_CATALOG = b"base-catalog"
+SUPPLEMENT_CATALOG = b"supplement-catalog"
+CATALOG_HASH = hashlib.sha256(BASE_CATALOG + b"\0" + SUPPLEMENT_CATALOG).hexdigest()
+SOURCE = {"asset_version": "14834", "catalog_hash": CATALOG_HASH}
 
 
 def _json(path: Path, document: dict) -> None:
@@ -104,13 +109,14 @@ def _fixture(tmp_path: Path) -> tuple[Path, Path]:
     _json(download, {
         "game": "dotabyss",
         "source_asset_version": "14834",
+        "catalog_hash": CATALOG_HASH,
         "catalog_file": "380431409.bin",
         "supplement_catalog_file": "catalog_14834.bin",
     })
     catalogs = tmp_path / "cache" / "catalog"
     catalogs.mkdir(parents=True)
-    (catalogs / "380431409.bin").write_bytes(b"base-catalog")
-    (catalogs / "catalog_14834.bin").write_bytes(b"supplement-catalog")
+    (catalogs / "380431409.bin").write_bytes(BASE_CATALOG)
+    (catalogs / "catalog_14834.bin").write_bytes(SUPPLEMENT_CATALOG)
     (tmp_path / "addressables").mkdir()
     return root, download
 
@@ -181,10 +187,65 @@ def test_build_seed_selects_icons_hashes_files_and_gzip(tmp_path):
     assert set(catalogs) == {"380431409.bin", "catalog_14834.bin"}
     assert gzip.decompress(
         (out / catalogs["380431409.bin"]["path"]).read_bytes()
-    ) == b"base-catalog"
+    ) == BASE_CATALOG
     assert gzip.decompress(
         (out / catalogs["catalog_14834.bin"]["path"]).read_bytes()
-    ) == b"supplement-catalog"
+    ) == SUPPLEMENT_CATALOG
+
+
+def test_build_seed_rejects_download_version_mismatch(tmp_path):
+    """下载清单仍停在旧资源版本时拒绝生成，不写出旧 catalog。"""
+    root, download = _fixture(tmp_path)
+    document = json.loads(download.read_text(encoding="utf-8"))
+    document["source_asset_version"] = "14833"
+    _json(download, document)
+
+    with pytest.raises(BuildSeedError, match="下载清单资源版本"):
+        _build(root, download, tmp_path / "seed", tmp_path)
+    assert not (tmp_path / "seed").exists()
+
+
+def test_build_seed_rejects_download_catalog_hash_mismatch(tmp_path):
+    """下载清单的 catalog_hash 与激活索引不一致时拒绝生成。"""
+    root, download = _fixture(tmp_path)
+    document = json.loads(download.read_text(encoding="utf-8"))
+    document["catalog_hash"] = "b" * 64
+    _json(download, document)
+
+    with pytest.raises(BuildSeedError, match="下载清单 catalog_hash"):
+        _build(root, download, tmp_path / "seed", tmp_path)
+    assert not (tmp_path / "seed").exists()
+
+
+def test_build_seed_rejects_catalog_content_mismatch(tmp_path):
+    """同名 catalog 缓存内容过期时由摘要校验拦住。"""
+    root, download = _fixture(tmp_path)
+    (tmp_path / "cache" / "catalog" / "380431409.bin").write_bytes(b"stale-catalog")
+
+    with pytest.raises(BuildSeedError, match="catalog 内容 SHA-256"):
+        _build(root, download, tmp_path / "seed", tmp_path)
+    assert not (tmp_path / "seed").exists()
+
+
+def test_defaults_use_active_storage_layout(tmp_path, monkeypatch):
+    """默认输入走活动存储根的 data 子目录，并支持 DSV_STORAGE_ROOT。"""
+    monkeypatch.setattr(build_seed_module, "MAIN_ROOT", tmp_path / "LioVault")
+    monkeypatch.setenv("DSV_STORAGE_ROOT", str(tmp_path / "storage"))
+    library, download, cache, out = _defaults()
+    assert library == tmp_path / "storage" / "library-root"
+    assert download == (
+        tmp_path / "storage" / "data" / "index" / "dotabyss" / "dotabyss.download.json"
+    )
+    assert cache == tmp_path / "storage" / "data" / "cache" / "dotabyss"
+    assert out == build_seed_module.PLUGIN_ROOT / "dotabyss" / "seed"
+
+    monkeypatch.delenv("DSV_STORAGE_ROOT", raising=False)
+    library, download, cache, _ = _defaults()
+    assert library == tmp_path / "data" / "library-root"
+    assert download == (
+        tmp_path / "data" / "data" / "index" / "dotabyss" / "dotabyss.download.json"
+    )
+    assert cache == tmp_path / "data" / "data" / "cache" / "dotabyss"
 
 
 def test_demote_unplayable_stories_keeps_existing_blockers():
