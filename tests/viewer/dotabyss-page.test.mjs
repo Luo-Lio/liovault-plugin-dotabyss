@@ -224,6 +224,7 @@ test('剧情资源入口:单集下载、补全与修复提交各自精确 payloa
       GAME: 'dotabyss',
       showToast: (message) => toasts.push(message),
       submitTask: async (...args) => { submissions.push(args); return true },
+      brokenStoryKeys: new Set(['hmn_4']),
     },
   )
 
@@ -238,10 +239,10 @@ test('剧情资源入口:单集下载、补全与修复提交各自精确 payloa
   assert.equal(await repairStoryResources(), true)
   assert.deepEqual(JSON.parse(JSON.stringify(submissions)), [
     [{
-      game: 'dotabyss', story_keys: ['hmn_1'], limit: 0, quality: 'all', layer: 'all', allow_version_change: true,
+      game: 'dotabyss', story_keys: ['hmn_1'], limit: 0, quality: 'all', layer: 'all', allow_version_change: true, repair_missing: true,
     }, '剧情 · 单集甲'],
     [{
-      game: 'dotabyss', story_keys: ['hmn_2'], limit: 0, quality: 'all', layer: 'all', allow_version_change: true,
+      game: 'dotabyss', story_keys: ['hmn_2', 'hmn_4'], limit: 0, quality: 'all', layer: 'all', allow_version_change: true, repair_missing: true,
     }, '补全剧情资源'],
     [{ game: 'dotabyss', action: 'repair' }, '修复剧情资源'],
   ])
@@ -782,6 +783,13 @@ test('页面:模块只引用同源相对文件,不直连外部地址', () => {
   }
   assert.doesNotMatch(js, /fetch\(\s*['"]https?:/u)
   assert.doesNotMatch(js, /new\s+WebSocket|EventSource/u)
+})
+
+test('页面:启动优先读分片索引,带条目状态,缺失时退回完整索引', () => {
+  assert.match(js, /import \{ loadViewIndex \} from '\.\.\/\.\.\/core\/view-index\.js'/u)
+  assert.match(js, /loadViewIndex\(library\.root, GAME, manifestGame\.generation, \{ entryState: true \}\)/u)
+  assert.match(js, /if \(view && view\.source === 'split' && view\.entryState && view\.sourceIdentity\) \{/u)
+  assert.match(js, /library\.index = await loadGeneration\(library\.root, GAME, manifestGame\.generation\)/u)
 })
 
 test('角色鉴赏:只保留立绘、语音与剧情三个页签,不再加载 Live2D', () => {

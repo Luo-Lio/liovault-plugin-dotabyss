@@ -13,6 +13,7 @@ import { fetchJson, loadConfig } from '../../core/config.js'
 import { mountGameSwitch } from '../../core/game-switch.js'
 import { mountGameUpdateDock } from '../../core/game-update-dock.js'
 import { loadGeneration, parseManifest } from '../../core/library.js'
+import { loadViewIndex } from '../../core/view-index.js'
 import { buildArchive } from './dotabyss-archive.js'
 import {
   characterBatchGroups,
@@ -162,6 +163,12 @@ let importDialog = null
 let batchGroups = {}
 /** 角色 id 到剧情键的映射；`story` 含日常，`r18` 只含 hmr_。 */
 let storyGroups = {}
+/**
+ * 播放时遇到 HTTP 404 的剧情键。目录说可播放、索引也标已下载，但实际文件
+ * 可能已被外部清理或迁移时漏拷；「补全资源」把它们一并重新提交，本代派生
+ * 文档会随任务重建。播放成功后再移除。
+ */
+const brokenStoryKeys = new Set()
 /** R18 封面渲染器；整页只建一个，缓存的封面跨角色复用。 */
 let coverRenderer = null
 
@@ -1149,7 +1156,11 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
     }
     status = 'error'
     failure = errorMessage(error)
-    setStatus('播放中止：' + failure, 'error')
+    // 404 说明目录认为可播放、实际文件却不在:记住这一集,让「补全资源」
+    // 能把它重新提交下载,而不是只能一直看这条错误。
+    const broken = /HTTP 404/u.test(failure) && typeof story?.key === 'string' && Boolean(story.key)
+    if (broken) brokenStoryKeys.add(story.key)
+    setStatus('播放中止：' + failure + (broken ? '。可用「补全资源」重新下载本集。' : ''), 'error')
     updateControls()
     updateStageLabel()
   }
@@ -1166,6 +1177,8 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
     shown = 0
     nodes.cover.hidden = !coverEnabled
     await player.start()
+    // 能正常起播就说明这一集的资源已经在位,不再占用补全名额。
+    if (typeof story?.key === 'string') brokenStoryKeys.delete(story.key)
     updateProgress()
     updateControls()
     updateStageLabel()
@@ -2860,25 +2873,34 @@ async function downloadStory(key, title) {
     quality: 'all',
     layer: 'all',
     allow_version_change: true,
+    // 索引可能说已下载、文件却不在:允许任务裁掉这些旧记录后重新导出。
+    repair_missing: true,
   }, '剧情 · ' + (title || '本集剧情'))
 }
 
 /** @param {object[]} stories - 当前页面剧情行。 @returns {Promise<boolean>} 是否提交成功。 */
 async function completeStoryResources(stories) {
   if (!isLocal) return false
-  const keys = storyCompletionKeys(stories)
+  // 目录判为可播放、播放时却 404 的集也一并补:它们通常缺的是派生程序或
+  // 素材文件,重新提交该集会重编译本集并重建缺掉的派生文档。
+  const keys = [...new Set([...storyCompletionKeys(stories), ...brokenStoryKeys])].sort()
   if (!keys.length) {
     showToast('本页剧情资源已完整')
     return false
   }
-  return submitTask({
+  const submitted = await submitTask({
     game: GAME,
     story_keys: keys,
     limit: 0,
     quality: 'all',
     layer: 'all',
     allow_version_change: true,
+    // 同上:旧代际里缺文件的记录由任务裁掉并重新取回。
+    repair_missing: true,
   }, '补全剧情资源')
+  // 已经提交过一次,不再重复占补全名额;任务失败会在任务面板里显示。
+  if (submitted) brokenStoryKeys.clear()
+  return submitted
 }
 
 /** @returns {Promise<boolean>} 是否提交成功。 */
@@ -4276,10 +4298,19 @@ async function boot(sessionReady) {
     manifestGame = findDotabyssGeneration(manifest)
     if (!manifestGame) throw new EmptyLibraryError()
     library.generation = manifestGame.generation
-    library.index = await loadGeneration(library.root, GAME, manifestGame.generation)
-    if (!library.index.source) throw new Error('代际索引缺少来源身份，无法校验派生目录。')
+    // 优先读分片索引:服务端同时给出代际来源与不完整条目,每条带 complete,
+    // 批量下载状态与完整索引一致。分片、条目状态或来源缺失时退回完整索引。
+    const view = await loadViewIndex(library.root, GAME, manifestGame.generation, { entryState: true })
+      .catch(() => null)
+    if (view && view.source === 'split' && view.entryState && view.sourceIdentity) {
+      library.index = view
+      library.source = view.sourceIdentity
+    } else {
+      library.index = await loadGeneration(library.root, GAME, manifestGame.generation)
+      if (!library.index.source) throw new Error('代际索引缺少来源身份，无法校验派生目录。')
+      library.source = library.index.source
+    }
     library.baseEntries = library.index.entries.slice()
-    library.source = library.index.source
     library.assetBase = gameAssetBase(library.root)
     const overlay = await loadDotabyssOverlay({
       libraryRoot: library.root,
