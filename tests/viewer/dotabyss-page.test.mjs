@@ -1260,7 +1260,8 @@ test('插件设置:主机设置、汉化与封面遮罩共用一个本机弹窗'
   assert.match(js, /if \(layerState\.sheet && !closeLayer\(false\)\) return/u)
   assert.match(js, /select:not\(\[disabled\]\), textarea:not\(\[disabled\]\)/u)
   assert.match(html, /替换剧情标题、角色名与剧情正文/u)
-  assert.match(css, /html:not\(\[data-remote="0"\]\) #paPluginSettingsBtn/u)
+  assert.match(css, /html:not\(\[data-remote="0"\]\) :is\(\.pa-update-host, #paBatchBtn, #paTasksBtn, #paToolsToggle, #paDetailDownloads\)/u)
+  assert.doesNotMatch(css, /#paPluginSettingsBtn\s*\{\s*display:\s*none/u)
 })
 
 test('插件设置:读取期间锁定主机字段,只应用最新响应', async () => {
@@ -1372,7 +1373,8 @@ test('汉化设置:标题、名称与正文只在显示层转换', () => {
   assert.match(js, /const TRANSLATION_ENABLED_KEY = 'dab-translation'/u)
   assert.match(js, /const TRANSLATION_VARIANT_KEY = 'dab-translation-variant'/u)
   assert.match(js, /const TRANSLATION_UPDATED_KEY = 'dab-translation-updated-at'/u)
-  assert.match(js, /dom\.pluginSettingsBtn\.hidden = !local/u)
+  assert.match(js, /dom\.pluginSettingsBtn\.hidden = false/u)
+  assert.match(js, /syncHostSettingsAvailability\(local\)/u)
   assert.match(js, /function displayStoryTitle\(title, key = ''\)/u)
   assert.match(js, /function chapterTitleResult\(chapter\)/u)
   assert.match(js, /loadStoryTitleOverrides\(undefined, root\)/u)

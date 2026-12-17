@@ -2048,7 +2048,6 @@ html.is-theming * { transition-duration: var(--pa-t-theme); }
 html:not([data-remote="0"]) :is(.pa-update-host, #paBatchBtn, #paTasksBtn, #paToolsToggle, #paDetailDownloads) {
   display: none;
 }
-html:not([data-remote="0"]) #paPluginSettingsBtn { display: none; }
 
 /* ============ R18 封面离屏舞台 ============ */
 /* 封面只在渲染那一瞬间借用 WebGL：舞台固定在视口外，尺寸恒定，读完首帧就销毁模型。 */

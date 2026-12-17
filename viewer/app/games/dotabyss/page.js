@@ -597,7 +597,21 @@ function syncTranslationControls() {
   dom.translationStatus.textContent = status + (translationState.storageWarning ? '；偏好未能保存' : '')
   if (translationState.tone) dom.translationStatus.dataset.tone = translationState.tone
   else dom.translationStatus.removeAttribute('data-tone')
-  dom.translationRefresh.disabled = !isLocal || !translationState.enabled || translationState.busy
+  dom.translationRefresh.disabled = !translationState.enabled || translationState.busy
+}
+
+/**
+ * 远程(局域网)只保留内容偏好:主机设置、保存按钮与局域网地址摘要只在
+ * 运行服务的电脑上显示。汉化与 R18 遮罩是浏览器本地偏好,远程也能改。
+ * @param {boolean} local 是否本机会话。
+ */
+function syncHostSettingsAvailability(local) {
+  const hostSection = byId('paHostSettingsTitle')?.closest('section')
+  if (hostSection) hostSection.hidden = !local
+  if (dom.settingsSave) dom.settingsSave.hidden = !local
+  if (dom.settingsLanUrl) dom.settingsLanUrl.hidden = !local
+  const help = byId('paPluginSettingsHelp')
+  if (help && !local) help.textContent = '内容偏好保存在浏览器;主机设置只能在运行服务的电脑上修改。'
 }
 
 function setPluginSettingsHint(message, tone = '') {
@@ -770,7 +784,7 @@ async function loadStoryTitleOverrideTable() {
 }
 
 async function loadMasterTranslation({ refresh = false } = {}) {
-  if (!isLocal || !translationState.enabled) return false
+  if (!translationState.enabled) return false
   const requestId = ++translationState.requestId
   const variant = translationState.variant
   translationState.busy = true
@@ -806,7 +820,7 @@ async function loadMasterTranslation({ refresh = false } = {}) {
 }
 
 function loadCurrentNovelTranslations() {
-  if (!isLocal || !translationState.enabled) return
+  if (!translationState.enabled) return
   const variant = translationState.variant
   for (const currentPlayer of [storyPlayer, charPlayer]) {
     const key = currentPlayer?.currentStoryKey?.()
@@ -820,7 +834,6 @@ function loadCurrentNovelTranslations() {
 }
 
 function changeTranslationEnabled(enabled) {
-  if (!isLocal) return
   translationState.enabled = Boolean(enabled)
   translationState.storageWarning = !storeTranslationSetting(TRANSLATION_ENABLED_KEY, String(translationState.enabled))
   translationState.requestId += 1
@@ -836,7 +849,6 @@ function changeTranslationEnabled(enabled) {
 }
 
 function changeTranslationVariant(variant) {
-  if (!isLocal) return
   if (variant !== 'hans' && variant !== 'hant') return
   translationState.variant = variant
   translationState.storageWarning = !storeTranslationSetting(TRANSLATION_VARIANT_KEY, variant)
@@ -1602,7 +1614,7 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
   }
 
   function requestNovelTranslation(key, series = '') {
-    if (!isLocal || !translationState.enabled || typeof key !== 'string' || !key) return
+    if (!translationState.enabled || typeof key !== 'string' || !key) return
     const variant = translationState.variant
     void novelTranslations.load({ key, series }, variant).then(() => {
       if (translationState.enabled && translationState.variant === variant && api.currentStoryKey?.() === key) {
@@ -5129,12 +5141,12 @@ document.addEventListener('keydown', (event) => {
 
 dom.batchBtn.addEventListener('click', openBatch)
 dom.pluginSettingsBtn.addEventListener('click', () => {
-  if (!isLocal) return
   syncTranslationControls()
   dom.settingsR18Mask.checked = readR18Masked()
   setPluginSettingsHint('')
   openLayer(dom.pluginSettingsSheet, dom.pluginSettingsScrim, dom.pluginSettingsBtn)
-  void loadPluginSettings()
+  // 主机设置在远程会返回 403;内容偏好不需要读主机设置。
+  if (isLocal) void loadPluginSettings()
 })
 dom.pluginSettingsClose.addEventListener('click', () => closeLayer(true))
 dom.pluginSettingsScrim.addEventListener('click', () => closeLayer(true))
@@ -5158,7 +5170,8 @@ window.addEventListener('popstate', () => applyRoute())
 const sessionReady = readSessionLocal().then((local) => {
   isLocal = local
   document.documentElement.dataset.remote = local ? '0' : '1'
-  dom.pluginSettingsBtn.hidden = !local
+  dom.pluginSettingsBtn.hidden = false
+  syncHostSettingsAvailability(local)
   syncTranslationControls()
   syncDeleteAvailability()
   syncStoryMaintenanceAvailability()
@@ -5177,7 +5190,7 @@ const sessionReady = readSessionLocal().then((local) => {
   return local
 })
 void boot(sessionReady).then(() => {
-  if (isLocal && translationState.enabled && archive) void loadMasterTranslation()
+  if (translationState.enabled && archive) void loadMasterTranslation()
   showLaunchNoticeOnce('dotabyss', {
     title: '像素深渊',
     message: '本页只读取本机档案；主线、支线与角色剧情按已下载内容显示。剧情播放器是自制实现，可能与官方客户端有细微差异；原生客户端的像素舞台没有搬过来。R18 封面跟随主页的遮罩设置。',
