@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from collector.fetch import cache_file
+
 from tests.games.dotabyss_fixtures import (
     BACKGROUND_KEY,
     CHAIN_FLAG,
@@ -823,7 +825,7 @@ def test_fetch_bundle_official_mode_downloads_when_cache_is_missing(tmp_path):
     cache_dir = tmp_path / "downloads"
     assert module.fetch_bundle(ref, cache_dir=cache_dir, opener=Opener()) == raw_bundle
     assert requested == ["https://cdn.invalid/assets/" + name]
-    assert (cache_dir / name).read_bytes() == raw_bundle
+    assert cache_file(cache_dir, name).read_bytes() == raw_bundle
 
 
 def test_fetch_bundle_official_mode_prefers_local_game_cache(tmp_path):
@@ -847,7 +849,7 @@ def test_fetch_bundle_official_mode_prefers_local_game_cache(tmp_path):
 
     cache_dir = tmp_path / "downloads"
     assert module.fetch_bundle(ref, cache_dir=cache_dir, opener=Opener()) == raw_bundle
-    assert not (cache_dir / name).exists()
+    assert not cache_file(cache_dir, name).exists()
 
 
 def test_fetch_bundle_official_mode_redownloads_when_local_cache_is_corrupt(tmp_path):
