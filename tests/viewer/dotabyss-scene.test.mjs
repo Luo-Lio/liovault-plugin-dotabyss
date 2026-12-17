@@ -471,6 +471,20 @@ test('场景:未登台角色只预载表情层,Body 与姿势图层不载入', a
   assert.equal(record.layers[2].el.src, '')
 })
 
+test('标题覆盖层:标题词典更新或关闭时按原始指令重画', async () => {
+  const { scene, player } = harness()
+  let enabled = true
+  const painted = []
+  player.translateStoryTitle = (text) => enabled && text === '原始标题' ? '译文标题' : text
+  player.paintNativeText = (_element, text) => painted.push(text)
+
+  await run(scene, 'title', ['原始标题'])
+  assert.equal(painted.at(-1), '译文标题')
+  enabled = false
+  scene.refreshTranslation()
+  assert.equal(painted.at(-1), '原始标题')
+})
+
 test('场景:其他角色显示入口同步载入当前图层', async () => {
   const { scene, player } = harness()
   const spec = { file: '/body.png', scene: '/scene.json' }

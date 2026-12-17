@@ -204,6 +204,7 @@ export class StoryScene {
     this.imagesRoot.replaceChildren()
     this.effects.replaceChildren()
     this.overlay.hidden = true
+    this.titleText = null
     this.cameraState = { x: 0, y: 0, scale: 1, lens: 0 }
     this.dotLayers.clear()
     const width = this.player.window?.doc?.background?.size?.[0] ?? BACKGROUND_SIZE
@@ -765,6 +766,14 @@ export class StoryScene {
     await animation.finished.catch(() => {})
     this.player.animations.delete(animation)
     animation.cancel()
+  }
+
+  /** @returns {void} 用当前词典重画仍可见的章节标题。 */
+  refreshTranslation() {
+    if (!this.titleText || this.overlay.hidden) return
+    const { raw, style, width, height } = this.titleText
+    const translated = this.player.translateStoryTitle?.(raw)
+    this.player.paintNativeText(this.overlay, String(translated ?? raw), style, width, height)
   }
 
   /**
@@ -1331,9 +1340,12 @@ export class StoryScene {
       const title = player.window?.doc?.title
       const [width, height] = title?.size ?? [3600, 234]
       const style = title?.text ?? { size: 52, outline: 0.2, horizontal: 2, vertical: 512 }
+      const raw = String(a[0] ?? '')
+      this.titleText = { raw, style, width, height }
       this.overlay.replaceChildren()
       this.overlay.style.inset = `${px((DESIGN_HEIGHT - height) / 2)} ${px((DESIGN_WIDTH - width) / 2)}`
-      player.paintNativeText(this.overlay, String(a[0] ?? ''), style, width, height)
+      const translated = player.translateStoryTitle?.(raw)
+      player.paintNativeText(this.overlay, String(translated ?? raw), style, width, height)
       this.overlay.hidden = false
       return true
     }

@@ -506,6 +506,11 @@ export class StoryUi {
     })
   }
 
+  /** @returns {void} 已打开的对白记录按当前词典重建气泡。 */
+  refreshTranslations() {
+    if (this.modal?.name === 'Popup_NovelLog') this.openLog()
+  }
+
   /** @returns {void} 对白记录。 */
   openLog() {
     const player = this.player
@@ -529,7 +534,9 @@ export class StoryUi {
     const line = player.engine.line
     const commands = player.program?.commands ?? []
     for (const action of commands.filter((item) => item.dialogue !== undefined && item.dialogue <= line)) {
-      const text = String(action.text ?? '').replace(/<br\s*\/?\s*>/gi, '\n').replace(/<[^>]+>/g, '').replace(/\\n/g, '\n')
+      const source = String(action.text ?? '').replace(/<br\s*\/?\s*>/gi, '\n').replace(/<[^>]+>/g, '').replace(/\\n/g, '\n')
+      const translated = player.translateStoryText?.(source)
+      const text = String(translated ?? source)
       const user = /<user>|<player>/i.test(action.speaker ?? '')
       const type = !action.speaker ? 'NarrationBalloon' : user ? 'UserBalloon' : 'CharaBalloon'
       const host = element('div', 'dotabyss-log-line')
@@ -575,6 +582,9 @@ export class StoryUi {
       } else {
         const actor = player.story.actors?.[action.actor]
         const icon = actor?.icon || player.story.icons?.[action.speaker]
+        const speaker = typeof player.translateName === 'function'
+          ? player.translateName(action.speaker ?? '')
+          : action.speaker ?? ''
         if (icon) bubble.setImage('Thumbnail_Chara_SS/Waiting/RootUI/Fade/Base/SpriteCharaIcon', icon)
         const main = 'Serif/MainBalloon/Button'
         const mainWidth = textWidth + 116
@@ -586,7 +596,7 @@ export class StoryUi {
         rect(bubble, main + '/Box/Text', 20, 20, textWidth, textHeight)
         rect(bubble, main + '/Sound', mainWidth - 40, (boxHeight - 82) / 2, 36, 82)
         bubble.layout()
-        bubble.setText('Serif/Name/TextName', action.speaker ?? '')
+        bubble.setText('Serif/Name/TextName', String(speaker))
         bubble.setText(main + '/Box/Text', text, { lineHeight: 58 })
         const voice = action.voice
         bubble.show(main + '/Sound', Boolean(voice))

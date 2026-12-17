@@ -485,6 +485,13 @@ export class CharacterGallery {
     return this.state.tab === 'story'
   }
 
+  /** @param {string} name - 当前显示的角色名。 @returns {void} 更新可访问名称。 */
+  setName(name) {
+    this.name = name || '角色'
+    this.host.querySelector('.pa-gallery-panel')?.setAttribute('aria-label', this.name + ' 的角色资料')
+    this.syncArtLabel()
+  }
+
   /** @returns {void} 生成页签、立绘舞台与三个标签面板。 */
   build() {
     const panel = node('section', 'pa-gallery-panel')

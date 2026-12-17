@@ -32,7 +32,12 @@ test('页面:剧情、角色与播放器模板都已就位', () => {
     'paStoryEpList', 'paRosterGrid', 'paPlayerTemplate', 'paStoryPlayer', 'paChapterSheet',
     'paAlert', 'paNavNote', 'paToast', 'paCharBody', 'paSearch', 'paFavOnly', 'paFilterSheet',
     'paDetailName', 'paToolsToggle', 'paTasksBtn', 'paTaskCount', 'paTaskScrim', 'paTaskSheet',
-    'paTaskWorkers', 'paTaskRetention', 'paTaskSettingsForm', 'paTaskSheetBody']) {
+    'paTaskWorkers', 'paTaskRetention', 'paTaskSettingsForm', 'paTaskSheetBody',
+    'paPluginSettingsBtn', 'paPluginSettingsSheet', 'paPluginSettingsScrim', 'paPluginSettingsClose',
+    'paSettingsPort', 'paSettingsLan', 'paSettingsAddress', 'paSettingsR18Mask',
+    'paSettingsHint', 'paSettingsLanUrl', 'paSettingsSave',
+    'paTranslationEnabled', 'paTranslationVariant', 'paTranslationUpdated', 'paTranslationStatus',
+    'paTranslationRefresh']) {
     assert.match(html, new RegExp(`id="${id}"`, 'u'), id)
   }
   for (const tab of ['story', 'characters']) {
@@ -68,7 +73,7 @@ test('剧情:当前章节可按需下载未完成的剧情素材', () => {
   assert.match(js, /row\.append\(button, download, remove\)/u)
   assert.match(js, /download\.hidden = !isLocal \|\| downloadState\.hidden/u)
   assert.match(js, /download\.disabled = downloadState\.disabled/u)
-  assert.match(js, /download\.setAttribute\('aria-label', downloadState\.ariaLabel\)/u)
+  assert.match(js, /download\.setAttribute\('aria-label', titleResult\.fallback\s*\? downloadState\.ariaLabel \+ '。' \+ STORY_TITLE_FALLBACK_HELP\s*: downloadState\.ariaLabel\)/u)
   assert.match(css, /\.pa-ep-download-story:focus-visible/u)
   assert.match(css, /\.pa-ep-download-story:disabled/u)
 })
@@ -189,6 +194,26 @@ test('删除资源:入口存在且非本机不可用', () => {
   assert.equal(row.dataset.hasDelete, 'false')
 })
 
+test('回退剧情标题会附带提示,标题恢复为正常值后清理提示属性', () => {
+  const attributes = new Map()
+  const element = {
+    getAttribute: (name) => attributes.get(name) ?? null,
+    setAttribute: (name, value) => attributes.set(name, String(value)),
+    removeAttribute: (name) => attributes.delete(name),
+  }
+  const { setStoryTitleMetadata } = extractLocalFunctions(['setStoryTitleMetadata'], {
+    STORY_TITLE_FALLBACK_HELP: '官方剧情脚本没有提供标题，汉化无法补出；可在 dotabyss/overrides/story-titles.json 补录',
+    storyTitleAttributeDefaults: new WeakMap(),
+  })
+
+  setStoryTitleMetadata(element, { text: '卡緹爾的剧情', fallback: true })
+  assert.match(element.getAttribute('title'), /dotabyss\/overrides\/story-titles\.json/u)
+  assert.match(element.getAttribute('aria-label'), /卡緹爾的剧情/u)
+  setStoryTitleMetadata(element, { text: '人工标题', fallback: false })
+  assert.equal(element.getAttribute('title'), null)
+  assert.equal(element.getAttribute('aria-label'), null)
+})
+
 test('单集下载:状态区分已下载、仅缺音频、受阻与无 key', () => {
   const { episodeDownloadState, isAudioMissing } = extractLocalFunctions(
     ['episodeDownloadState', 'isAudioMissing'],
@@ -236,7 +261,11 @@ test('剧情资源入口:单集下载、补全与修复提交各自精确 payloa
     { playable: false, missing: ['素材'], blockers: [] },
   ]), true)
   assert.equal(await completeStoryResources([{ key: 'hmn_3', playable: true, missing: [], blockers: [] }]), false)
-  assert.equal(await repairStoryResources(), true)
+  assert.equal(await repairStoryResources([
+    { key: 'hmn_5', playable: true, missing: [], blockers: [] },
+    { key: 'hmn_6', playable: true, missing: [], blockers: [] },
+    { key: 'hmn_5', playable: true, missing: [], blockers: [] },
+  ]), true)
   assert.deepEqual(JSON.parse(JSON.stringify(submissions)), [
     [{
       game: 'dotabyss', story_keys: ['hmn_1'], limit: 0, quality: 'all', layer: 'all', allow_version_change: true, repair_missing: true,
@@ -245,9 +274,12 @@ test('剧情资源入口:单集下载、补全与修复提交各自精确 payloa
       game: 'dotabyss', story_keys: ['hmn_2', 'hmn_4'], limit: 0, quality: 'all', layer: 'all', allow_version_change: true, repair_missing: true,
     }, '补全剧情资源'],
     [{ game: 'dotabyss', action: 'repair' }, '修复剧情资源'],
+    [{
+      game: 'dotabyss', story_keys: ['hmn_5', 'hmn_6'], limit: 0, quality: 'all', layer: 'all', allow_version_change: true, repair_missing: true,
+    }, '补全剧情资源'],
   ])
   assert.deepEqual(toasts, ['本页剧情资源已完整'])
-  assert.match(js, /把已下载资源的代际身份修复为当前代际/u)
+  assert.match(js, /修复代际身份后重新下载本页剧情资源/u)
   const { viewTaskPayload } = extractLocalFunctions(['viewTaskPayload'])
   const repairPayload = { game: 'dotabyss', action: 'repair' }
   assert.equal(viewTaskPayload(repairPayload), repairPayload)
@@ -266,6 +298,23 @@ test('剧情资源入口:单集下载、补全与修复提交各自精确 payloa
   assert.equal(await submitTask(repairPayload, '修复剧情资源'), true)
   assert.deepEqual(JSON.parse(JSON.stringify(startedPayload)), repairPayload)
   assert.deepEqual(tracked, [['repair-id', 'repair']])
+})
+
+test('播放缺件:素材 404 时记住当前集,供补全资源重新提交', () => {
+  const broken = new Set(['hmn_old'])
+  const { markBrokenStory } = extractLocalFunctions(['markBrokenStory'], {
+    story: { key: 'hmr_10040100022' },
+    brokenStoryKeys: broken,
+  })
+  markBrokenStory()
+  assert.deepEqual([...broken], ['hmn_old', 'hmr_10040100022'])
+  const empty = extractLocalFunctions(['markBrokenStory'], {
+    story: null,
+    brokenStoryKeys: new Set(),
+  })
+  empty.markBrokenStory()
+  assert.match(js, /onLive2dNotice: \(reason\) => \{[\s\S]{0,260}markBrokenStory\(\)/u)
+  assert.match(js, /if \(failed\.length\) markBrokenStory\(\)/u)
 })
 
 test('删除资源:单集删除点击阻止行选集冒泡', () => {
@@ -718,6 +767,35 @@ test('页面:下载完成后按 overlay 增量刷新,播放期间延后', () => 
   assert.equal(reloads, 1)
   assert.equal(repairContext.pendingRepairReload, false)
 
+  // 修复后还有排队的补全:先不重载,等补全结束再一起刷新。
+  let chainedReloads = 0
+  const chainedContext = {
+    pendingViewTasks: new Set(['repair-2', 'download-2']),
+    pendingDeleteTasks: new Set(),
+    pendingRepairTasks: new Set(['repair-2']),
+    pendingTaskProgress,
+    stopViewTaskPoll: () => {},
+    pendingDeleteGenerationCheck: false,
+    pendingRepairReload: false,
+    isViewPlayerBusy: () => false,
+    pendingCatalogRefresh: false,
+    catalogRefreshPromise: null,
+    catalogRefreshAgain: false,
+    viewReloadTimer: null,
+    window: { location: { reload: () => { chainedReloads += 1 } } },
+    requestCatalogRefresh: null,
+  }
+  const { checkViewReload: checkChained, requestCatalogRefresh: chainedRefresh } = extractLocalFunctions(
+    ['checkViewReload', 'requestCatalogRefresh'], chainedContext,
+  )
+  chainedContext.requestCatalogRefresh = chainedRefresh
+  checkChained([{ id: 'repair-2', state: 'done' }, { id: 'download-2', state: 'running' }])
+  assert.equal(chainedReloads, 0)
+  assert.equal(chainedContext.pendingRepairReload, true)
+  checkChained([{ id: 'download-2', state: 'done' }])
+  assert.equal(chainedReloads, 1)
+  assert.equal(chainedContext.pendingRepairReload, false)
+
   const cancelledContext = {
     ...repairContext,
     pendingViewTasks: new Set(['repair-cancelled']),
@@ -915,13 +993,13 @@ test('页面:剧情网格保留,角色详情改用顶部角色条与加宽媒体
   assert.doesNotMatch(html, /pa-switchrail|paDetailDrawerToggle|paDetailDrawer/u)
   assert.match(css, /--pa-max:\s*1240px/u)
   assert.match(css, /\.pa-story-body\s*\{[^}]*grid-template-columns:\s*clamp\(190px,\s*21vw,\s*248px\)\s+minmax\(0,\s*1fr\)/u)
-  assert.match(css, /\.pa-story-main\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+clamp\(190px,\s*19vw,\s*228px\)/u)
+  assert.match(css, /\.pa-story-main\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+clamp\(250px,\s*20vw,\s*280px\)/u)
   assert.match(css, /\.pa-gallery-art\s*\{[^}]*minmax\(216px,\s*300px\)/u)
   assert.match(css, /\.pa-charstrip\s*\{[^}]*position:\s*sticky/u)
   assert.match(css, /\.pa-switch-pop\s*\{[^}]*width:\s*min\(420px,\s*calc\(100vw\s*-\s*24px\)\)/u)
   assert.doesNotMatch(css, /\.pa-switchrail|padding-left:\s*276px/u)
   assert.match(css, /--pa-stage-h:\s*clamp\(420px,\s*60vh,\s*640px\)/u)
-  assert.match(css, /\.pa-gallery-story\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+clamp\(230px,\s*22vw,\s*300px\)/u)
+  assert.match(css, /\.pa-gallery-story\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+clamp\(270px,\s*22vw,\s*320px\)/u)
   const mobileStage = [...css.matchAll(/\.pa-media-col \.pa-media-stage\s*\{([^}]+)\}/gu)].at(-1)?.[1] ?? ''
   assert.match(mobileStage, /aspect-ratio:\s*3\s*\/\s*4/u)
   assert.match(mobileStage, /max-height:\s*min\(78vh,\s*560px\)/u)
@@ -1160,4 +1238,168 @@ test('角色剧情:右栏高度跟随播放器,单列时恢复内容高度', () 
   assert.match(css, /\.pa-gallery-story\s*\{\s*align-items:\s*stretch;\s*\}/u)
   assert.match(css, /\.pa-gallery-story > \.pa-episodes\s*\{[^}]*contain:\s*size/u)
   assert.match(css, /\.pa-gallery-story > \.pa-episodes\s*\{[^}]*align-self:\s*auto;[^}]*max-height:\s*420px;[^}]*contain:\s*none/u)
+})
+
+test('插件设置:主机设置、汉化与封面遮罩共用一个本机弹窗', () => {
+  assert.match(html, /id="paPluginSettingsSheet" role="dialog" aria-modal="true"/u)
+  assert.match(html, /<h2 id="paPluginSettingsTitle">插件设置<\/h2>/u)
+  assert.match(html, /主机设置保存在本机；插件与内容偏好保存在浏览器/u)
+  assert.match(html, /aria-labelledby="paHostSettingsTitle"/u)
+  assert.match(html, /aria-labelledby="paContentPreferencesTitle"/u)
+  assert.match(html, /name="port" type="number" min="1" max="65535"/u)
+  assert.match(html, /name="lanEnabled" type="checkbox"/u)
+  assert.match(html, /name="lanAddress" type="text"/u)
+  assert.match(html, /id="paSettingsSave" type="button">保存主机设置<\/button>/u)
+  assert.equal([...html.matchAll(/id="paPluginSettingsSheet"/gu)].length, 1)
+  assert.doesNotMatch(html, /paTranslationSheet|paTranslationScrim|paTranslationClose/u)
+  assert.match(js, /fetch\('\/api\/settings', \{ cache: 'no-store', credentials: 'same-origin' \}\)/u)
+  assert.match(js, /port,\s*lanEnabled: dom\.settingsLan\.checked,\s*lanAddress/u)
+  assert.match(js, /applyR18Mask\(document\.documentElement, masked\)/u)
+  assert.match(js, /主机设置尚未保存，确定放弃更改吗/u)
+  assert.match(js, /setPluginSettingsControlsDisabled\(true\)/u)
+  assert.match(js, /if \(layerState\.sheet && !closeLayer\(false\)\) return/u)
+  assert.match(js, /select:not\(\[disabled\]\), textarea:not\(\[disabled\]\)/u)
+  assert.match(html, /替换剧情标题、角色名与剧情正文/u)
+  assert.match(css, /html:not\(\[data-remote="0"\]\) #paPluginSettingsBtn/u)
+})
+
+test('插件设置:读取期间锁定主机字段,只应用最新响应', async () => {
+  const calls = []
+  const pending = []
+  const dom = {
+    settingsPort: { value: '', disabled: false },
+    settingsLan: { checked: false, disabled: false },
+    settingsAddress: { value: '', disabled: false },
+    settingsSave: { disabled: false },
+    settingsHint: { textContent: '', dataset: {} },
+    settingsLanUrl: { textContent: '' },
+    pluginSettingsSheet: { hidden: false },
+  }
+  const context = {
+    dom,
+    pluginSettingsRequest: 0,
+    savedPluginSettingsSnapshot: null,
+    fetch: (url, options) => {
+      calls.push({ url, options })
+      return new Promise((resolve) => pending.push(resolve))
+    },
+    errorMessage: (error) => error.message,
+  }
+  const { loadPluginSettings } = extractLocalFunctions([
+    'pluginSettingsSnapshot', 'setPluginSettingsControlsDisabled', 'setPluginSettingsHint',
+    'renderLanUrl', 'loadPluginSettings',
+  ], context)
+
+  const first = loadPluginSettings()
+  assert.equal(dom.settingsPort.disabled, true)
+  assert.equal(dom.settingsLan.disabled, true)
+  const second = loadPluginSettings()
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].url, '/api/settings')
+  assert.equal(calls[0].options.cache, 'no-store')
+  assert.equal(calls[0].options.credentials, 'same-origin')
+
+  pending[0]({ ok: true, json: async () => ({ port: 1, lanEnabled: false, lanAddress: '0.0.0.0' }) })
+  await first
+  assert.equal(dom.settingsPort.value, '')
+  assert.equal(dom.settingsPort.disabled, true)
+
+  pending[1]({ ok: true, json: async () => ({ port: 10721, lanEnabled: true, lanAddress: '192.168.1.9' }) })
+  await second
+  assert.equal(dom.settingsPort.value, '10721')
+  assert.equal(dom.settingsLan.checked, true)
+  assert.equal(dom.settingsAddress.value, '192.168.1.9')
+  assert.equal(dom.settingsSave.disabled, false)
+  assert.match(dom.settingsLanUrl.textContent, /192\.168\.1\.9:10721/u)
+  assert.equal(dom.settingsHint.textContent, '')
+
+  const third = loadPluginSettings()
+  dom.settingsHint.textContent = '已保存。'
+  pending[2]({ ok: true, json: async () => ({ port: 10721, lanEnabled: true, lanAddress: '192.168.1.9' }) })
+  await third
+  assert.equal(dom.settingsHint.textContent, '已保存。')
+})
+
+test('切换汉化设置后按当前剧情 key 与 series 重载词表', async () => {
+  const calls = []
+  let refreshes = 0
+  const storyPlayer = {
+    currentStoryKey: () => 'hmr_10480100022',
+    currentStorySeries: () => 'tavern',
+    refreshTranslations: () => { refreshes += 1 },
+  }
+  const { loadCurrentNovelTranslations } = extractLocalFunctions(
+    ['loadCurrentNovelTranslations'],
+    {
+      isLocal: true,
+      translationState: { enabled: true, variant: 'hans' },
+      storyPlayer,
+      charPlayer: null,
+      novelTranslations: {
+        load: (story, variant) => {
+          calls.push({ key: story.key, series: story.series, variant })
+          return Promise.resolve({})
+        },
+      },
+    },
+  )
+
+  loadCurrentNovelTranslations()
+  await Promise.resolve()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].key, 'hmr_10480100022')
+  assert.equal(calls[0].series, 'tavern')
+  assert.equal(calls[0].variant, 'hans')
+  assert.equal(refreshes, 1)
+})
+
+test('单集标题最多两行,状态与操作列独立,R18 封面行沿用布局', () => {
+  assert.match(css, /\.pa-ep-body > \.pa-ep-title\s*\{[^}]*-webkit-line-clamp:\s*2/u)
+  assert.match(css, /\.pa-ep > \.pa-ep-state\s*\{[^}]*grid-column:\s*2;\s*grid-row:\s*2/u)
+  assert.match(css, /\.pa-ep-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+28px\s+28px/u)
+  assert.match(css, /\.pa-story-main\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+clamp\(250px,\s*20vw,\s*280px\)/u)
+  assert.match(css, /\.pa-gallery-story\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+clamp\(270px,\s*22vw,\s*320px\)/u)
+  assert.match(css, /\.pa-ep-list > li\s*\{\s*width:\s*100%;\s*min-width:\s*0/u)
+  assert.match(css, /\.pa-ep-row\s*\{[^}]*width:\s*100%/u)
+  assert.match(css, /\.pa-ep\.has-cover\s*\{\s*grid-template-columns:\s*clamp\(64px,\s*6vw,\s*76px\)\s+minmax\(0,\s*1fr\);/u)
+  assert.match(css, /@media\s*\(max-width:\s*639px\)[\s\S]*?\.pa-ep\s*\{[^}]*grid-template-columns:\s*30px\s+minmax\(0,\s*1fr\)/u)
+  assert.match(css, /@media\s*\(max-width:\s*639px\)[\s\S]*?\.pa-ep\.has-cover\s*\{[^}]*grid-template-columns:\s*64px\s+minmax\(0,\s*1fr\)/u)
+  assert.match(css, /\.pa-ep-cover\s*\{[^}]*width:\s*100%/u)
+  assert.doesNotMatch(css, /\.pa-ep-body > \.pa-ep-title\s*\{[^}]*white-space:\s*nowrap/u)
+})
+
+test('汉化设置:标题、名称与正文只在显示层转换', () => {
+  assert.match(js, /const TRANSLATION_ENABLED_KEY = 'dab-translation'/u)
+  assert.match(js, /const TRANSLATION_VARIANT_KEY = 'dab-translation-variant'/u)
+  assert.match(js, /const TRANSLATION_UPDATED_KEY = 'dab-translation-updated-at'/u)
+  assert.match(js, /dom\.pluginSettingsBtn\.hidden = !local/u)
+  assert.match(js, /function displayStoryTitle\(title, key = ''\)/u)
+  assert.match(js, /function chapterTitleResult\(chapter\)/u)
+  assert.match(js, /loadStoryTitleOverrides\(undefined, root\)/u)
+  assert.match(js, /void loadStoryTitleOverrideTable\(\)/u)
+  assert.match(js, /const STORY_TITLE_FALLBACK_HELP = '官方剧情脚本没有提供标题/u)
+  assert.match(js, /setStoryTitleMetadata\(nodes\.title, title \|\| \{ fallback: false \}\)/u)
+  assert.match(js, /function displayCharacterName\(name\)/u)
+  assert.match(js, /function displayNovelText\(text, storyKey\)/u)
+  assert.match(js, /requestNovelTranslation\(current\.key,\s*current\.series\)/u)
+  assert.match(js, /currentStoryKey: \(\) => story\?\.key \?\? ''/u)
+  assert.match(js, /novelTranslations\.load\(\{ key, series \}, variant\)/u)
+  assert.match(js, /translateStoryText: \(text\) => displayNovelText\(text, story\?\.key \|\| ''\)/u)
+  assert.match(js, /translateStoryTitle: \(title\) => displayNovelTitle\(title, story\?\.key \|\| ''\)/u)
+  assert.match(js, /translateName: displayCharacterName/u)
+  assert.match(js, /displayCharacterName\(character\.name\)\)\.includes\(q\)/u)
+  assert.match(js, /depthName: character\.name \|\| ''/u)
+  assert.match(js, /nodes\.depth\.textContent = displayCharacterName\(context\.depthName \|\| ''\) \|\| context\.depth/u)
+  assert.match(storyui, /player\.translateStoryText\?\.\(source\)/u)
+  assert.match(html, /替换剧情标题、角色名与剧情正文/u)
+  assert.match(html, /官方标题可能是占位符「タイトル」或空值/u)
+  assert.match(html, /name="dab-translation" type="checkbox"/u)
+  assert.match(html, /name="dab-translation-variant"/u)
+  assert.match(css, /\.pa-translation-toggle span\s*\{[^}]*position:\s*relative/u)
+  assert.match(js, /button\.dataset\.storyKey = String\(story\.key \|\| ''\)/u)
+  assert.match(js, /download\.dataset\.storyTitle = titleResult\.text \|\| '本集剧情'/u)
+  assert.match(js, /remove\.dataset\.storyTitle = titleResult\.text \|\| '本集剧情'/u)
+  assert.match(js, /button\.dataset\.storyTitleFallback = String\(titleResult\.fallback\)/u)
+  assert.match(js, /'剧情 · ' \+ \(chapter\.title \|\| '本章'\)/u)
+  assert.match(js, /const name = character\.name \|\| '角色 ' \+ id/u)
 })

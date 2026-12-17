@@ -42,6 +42,14 @@
       <a class="pa-tab" href="#/characters" data-pa-tab="characters">角色</a>
     </nav>
     <div class="pa-head-actions">
+      <button class="pa-icon-btn pa-plugin-settings-btn" id="paPluginSettingsBtn" type="button" aria-haspopup="dialog" aria-controls="paPluginSettingsSheet" aria-expanded="false" aria-label="插件设置" title="插件设置" hidden>
+        <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 5h8M15 5h2M3 10h2M9 10h8M3 15h8M15 15h2" />
+          <circle cx="13" cy="5" r="2" fill="var(--pa-panel)" />
+          <circle cx="7" cy="10" r="2" fill="var(--pa-panel)" />
+          <circle cx="13" cy="15" r="2" fill="var(--pa-panel)" />
+        </svg>
+      </button>
       <div class="pa-switch-game">
         <button class="pa-game-btn" id="gameSwitchBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="gameSwitchMenu" aria-label="切换到其他游戏">
           <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -378,6 +386,101 @@
   <p class="pa-task-list-status" id="paTaskListStatus" role="status" aria-live="polite" hidden></p>
   <div class="pa-task-list" id="paTaskSheetBody" role="list" aria-label="DOTABYSS 下载任务"></div>
 </div>
+
+<div class="pa-sheet-scrim" id="paPluginSettingsScrim" hidden></div>
+<section class="pa-sheet pa-plugin-settings-sheet" id="paPluginSettingsSheet" role="dialog" aria-modal="true" aria-labelledby="paPluginSettingsTitle" aria-describedby="paPluginSettingsHelp" hidden>
+  <header class="pa-sheet-head">
+    <div>
+      <h2 id="paPluginSettingsTitle">插件设置</h2>
+      <p class="pa-sheet-note" id="paPluginSettingsHelp">主机设置保存在本机；插件与内容偏好保存在浏览器。</p>
+    </div>
+    <button class="pa-sheet-close" id="paPluginSettingsClose" type="button" aria-label="关闭插件设置">
+      <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+        <path d="M5.6 5.6 14.4 14.4M14.4 5.6 5.6 14.4" />
+      </svg>
+    </button>
+  </header>
+  <div class="pa-sheet-body pa-plugin-settings-body">
+    <section class="pa-settings-section" aria-labelledby="paHostSettingsTitle">
+      <h3 id="paHostSettingsTitle">主机设置</h3>
+      <div class="pa-settings-row">
+        <div class="pa-settings-info">
+          <strong id="paSettingsPortLabel">监听端口</strong>
+          <span id="paSettingsPortHelp">1-65535；更改后其它设备的访问地址随之变化。</span>
+        </div>
+        <input class="pa-task-input pa-settings-input" id="paSettingsPort" name="port" type="number" min="1" max="65535" step="1" inputmode="numeric" autocomplete="off" aria-labelledby="paSettingsPortLabel" aria-describedby="paSettingsPortHelp paSettingsHint">
+      </div>
+      <div class="pa-settings-row">
+        <div class="pa-settings-info">
+          <strong id="paSettingsLanLabel">局域网访问</strong>
+          <span id="paSettingsLanHelp">开启后，其它设备可浏览和播放资源；下载、更新、导入和设置仅限本机。</span>
+        </div>
+        <label class="pa-translation-toggle pa-settings-toggle">
+          <input id="paSettingsLan" name="lanEnabled" type="checkbox" autocomplete="off" aria-labelledby="paSettingsLanLabel" aria-describedby="paSettingsLanHelp">
+          <span aria-hidden="true"></span>
+        </label>
+      </div>
+      <div class="pa-settings-row">
+        <div class="pa-settings-info">
+          <strong id="paSettingsAddressLabel">绑定地址</strong>
+          <span id="paSettingsAddressHelp">局域网开启时生效；0.0.0.0 表示全部网卡，也可填写本机网卡地址。</span>
+        </div>
+        <input class="pa-task-input pa-settings-input pa-settings-address" id="paSettingsAddress" name="lanAddress" type="text" spellcheck="false" placeholder="例如：0.0.0.0" inputmode="decimal" autocomplete="off" aria-labelledby="paSettingsAddressLabel" aria-describedby="paSettingsAddressHelp paSettingsHint">
+      </div>
+    </section>
+    <section class="pa-settings-group" aria-labelledby="paContentPreferencesTitle">
+      <h3 id="paContentPreferencesTitle">内容偏好</h3>
+      <div class="pa-settings-row">
+        <div class="pa-settings-info">
+          <strong id="paTranslationEnabledLabel">剧情汉化</strong>
+          <span id="paTranslationEnabledHelp">替换剧情标题、角色名与剧情正文。官方标题可能是占位符「タイトル」或空值，可按剧情 key 在 dotabyss/overrides/story-titles.json 补录。国内访问翻译源可能不稳定，可在主机设置中配置代理。</span>
+        </div>
+        <label class="pa-translation-toggle pa-settings-toggle">
+          <input id="paTranslationEnabled" name="dab-translation" type="checkbox" aria-labelledby="paTranslationEnabledLabel" aria-describedby="paTranslationEnabledHelp">
+          <span aria-hidden="true"></span>
+        </label>
+      </div>
+      <div class="pa-settings-row">
+        <div class="pa-settings-info">
+          <strong id="paTranslationVariantLabel">译文语言</strong>
+          <span id="paTranslationVariantHelp">简体中文由繁体词表自动转换。</span>
+        </div>
+        <select class="pa-task-input pa-translation-select" id="paTranslationVariant" name="dab-translation-variant" aria-labelledby="paTranslationVariantLabel" aria-describedby="paTranslationVariantHelp">
+          <option value="hans">简体中文</option>
+          <option value="hant">繁体中文</option>
+        </select>
+      </div>
+      <div class="pa-settings-row pa-settings-refresh-row">
+        <div class="pa-settings-info">
+          <strong id="paTranslationListLabel">汉化词表</strong>
+          <span id="paTranslationUpdated">上次更新时间：尚未更新</span>
+          <span id="paTranslationStatus" role="status" aria-live="polite">关闭</span>
+        </div>
+        <button class="pa-translation-refresh" id="paTranslationRefresh" type="button" aria-label="立即更新汉化词表" title="立即更新汉化词表" disabled>
+          <svg class="od-icon ic-16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16.2 8A6.3 6.3 0 0 0 5.4 5.2L4 6.7M3.8 4.4v2.8h2.8M3.8 12A6.3 6.3 0 0 0 14.6 14.8l1.4-1.5m.8 2.3v-2.8H14" /></svg>
+          立即更新
+        </button>
+      </div>
+      <div class="pa-settings-row">
+        <div class="pa-settings-info">
+          <strong id="paSettingsR18MaskLabel">R18 封面遮罩</strong>
+          <span id="paSettingsR18MaskHelp">全应用共用，只遮封面缩略图，不遮播放中的剧情、立绘与语音。</span>
+        </div>
+        <label class="pa-translation-toggle pa-settings-toggle">
+          <input id="paSettingsR18Mask" name="r18Masked" type="checkbox" aria-labelledby="paSettingsR18MaskLabel" aria-describedby="paSettingsR18MaskHelp">
+          <span aria-hidden="true"></span>
+        </label>
+      </div>
+    </section>
+  </div>
+  <footer class="pa-plugin-settings-foot">
+    <div class="pa-plugin-settings-foot-info">
+      <p id="paSettingsHint" role="status" aria-live="polite"></p>
+      <p id="paSettingsLanUrl" aria-live="polite">局域网访问：未开启</p>
+    </div>
+    <button class="pa-plugin-settings-save" id="paSettingsSave" type="button">保存主机设置</button>
+  </footer>
+</section>
 
 <aside class="pa-debug" id="paDebug" aria-labelledby="paDebugTitle" hidden>
   <header class="pa-debug-head">

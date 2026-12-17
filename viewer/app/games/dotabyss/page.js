@@ -40,6 +40,7 @@ import {
   paginationSlots,
 } from './story-pages.js'
 import { createResourceImport, readSessionLocal } from '../../core/resource-import.js'
+import { applyR18Mask, readR18Masked, writeR18Masked } from '../../core/content-mask.js'
 import { cancelTask, listTasks, startTask } from '../../core/downloads.js'
 import { showLaunchNoticeOnce } from '../../core/notice.js'
 import { currentDebugIndex, debugSummary, seekTargetFor } from './dotabyss-debug.js'
@@ -70,11 +71,130 @@ import {
   programUrl,
   storyBlockReason,
 } from './dotabyss-catalog.js'
+import {
+  createAbyssTranslationLoader,
+  createNovelTranslationStore,
+  loadStoryTitleOverrides,
+  resolveStoryTitle,
+  translatedName,
+  translatedStoryText,
+  translateText,
+} from './translation.js'
 
 const GAME = 'dotabyss'
 const THEME_KEY = 'pa-theme'
 const FAV_KEY = 'pa-favorites'
+const TRANSLATION_ENABLED_KEY = 'dab-translation'
+const TRANSLATION_VARIANT_KEY = 'dab-translation-variant'
+const TRANSLATION_UPDATED_KEY = 'dab-translation-updated-at'
 const TONES = Object.freeze(['violet', 'magenta', 'cyan'])
+const translationLoader = createAbyssTranslationLoader()
+const novelTranslations = createNovelTranslationStore(translationLoader)
+
+function readTranslationSetting(key, fallback = '') {
+  try {
+    return window.localStorage.getItem(key) ?? fallback
+  } catch {
+    return fallback
+  }
+}
+
+function readTranslationUpdatedAt() {
+  const raw = readTranslationSetting(TRANSLATION_UPDATED_KEY)
+  if (!raw) return 0
+  const numeric = Number(raw)
+  const timestamp = Number.isFinite(numeric) ? numeric : Date.parse(raw)
+  return Number.isFinite(timestamp) && timestamp > 0 && timestamp <= 8.64e15 ? timestamp : 0
+}
+
+const translationState = {
+  enabled: ['true', '1'].includes(readTranslationSetting(TRANSLATION_ENABLED_KEY)),
+  variant: readTranslationSetting(TRANSLATION_VARIANT_KEY) === 'hant' ? 'hant' : 'hans',
+  dictionaries: { titles: Object.create(null), names: Object.create(null) },
+  storyTitleOverrides: Object.create(null),
+  dictionaryVariant: '',
+  updatedAt: readTranslationUpdatedAt(),
+  storageWarning: false,
+  status: '',
+  tone: '',
+  busy: false,
+  requestId: 0,
+}
+
+const STORY_TITLE_FALLBACK_HELP = '官方剧情脚本没有提供标题，汉化无法补出；可在 dotabyss/overrides/story-titles.json 补录'
+const storyTitleAttributeDefaults = new WeakMap()
+
+/** @param {unknown} title - 目录原始标题。 @param {string} [key] - 剧情 key。 @returns {{text:string,fallback:boolean}} 当前标题与回退标记。 */
+function storyTitleResult(title, key = '') {
+  const dictionariesReady = translationState.enabled
+    && translationState.dictionaryVariant === translationState.variant
+  return resolveStoryTitle(title, key, {
+    titles: dictionariesReady ? translationState.dictionaries.titles : null,
+    names: dictionariesReady ? translationState.dictionaries.names : null,
+    overrides: translationState.storyTitleOverrides,
+  })
+}
+
+/** @param {object|null} chapter - 章节分组。 @returns {{text:string,fallback:boolean}} 章节标题解析结果。 */
+function chapterTitleResult(chapter) {
+  return storyTitleResult(chapter?.title || '', chapter?.stories?.[0]?.key || '')
+}
+
+/** @param {unknown} title - 目录原始标题。 @param {string} [key] - 剧情 key。 @returns {string} 当前显示标题。 */
+function displayStoryTitle(title, key = '') {
+  return storyTitleResult(title, key).text
+}
+
+/** @param {HTMLElement} element - 标题元素。 @param {{text:string,fallback:boolean}} result - 解析后的标题。 @param {string|false} [ariaLabel] - 回退时的完整无障碍名称，false 表示保留父级名称。 @returns {void} */
+function setStoryTitleMetadata(element, result, ariaLabel) {
+  if (!storyTitleAttributeDefaults.has(element)) {
+    storyTitleAttributeDefaults.set(element, {
+      title: element.getAttribute('title'),
+      ariaLabel: element.getAttribute('aria-label'),
+    })
+  }
+  const defaults = storyTitleAttributeDefaults.get(element)
+  if (result.fallback) {
+    const title = [defaults.title, STORY_TITLE_FALLBACK_HELP].filter(Boolean).join('；')
+    element.setAttribute('title', title)
+    if (ariaLabel !== false) {
+      const label = typeof ariaLabel === 'string' && ariaLabel ? ariaLabel : result.text
+      element.setAttribute('aria-label', `${label}。${STORY_TITLE_FALLBACK_HELP}`)
+    }
+    return
+  }
+  if (defaults.title === null) element.removeAttribute('title')
+  else element.setAttribute('title', defaults.title)
+  if (defaults.ariaLabel === null) element.removeAttribute('aria-label')
+  else element.setAttribute('aria-label', defaults.ariaLabel)
+}
+
+/** @param {unknown} name - 目录原始角色名。 @returns {string} 当前显示名称。 */
+function displayCharacterName(name) {
+  if (typeof name !== 'string' || !translationState.enabled
+    || translationState.dictionaryVariant !== translationState.variant) return String(name ?? '')
+  return translatedName(name, translationState.dictionaries.names)
+}
+
+/** @param {unknown} text - 当前剧情原文。 @param {string} storyKey - 当前剧情 key。 @returns {string} 当前显示文本。 */
+function displayNovelText(text, storyKey) {
+  const variant = translationState.variant
+  return translatedStoryText(text, {
+    enabled: translationState.enabled,
+    novelDictionary: novelTranslations.get(storyKey, variant),
+  })
+}
+
+/** @param {unknown} title - 标题指令原文。 @param {string} storyKey - 当前剧情 key。 @returns {string} 当前显示标题。 */
+function displayNovelTitle(title, storyKey) {
+  const variant = translationState.variant
+  return translatedStoryText(title, {
+    enabled: translationState.enabled,
+    novelDictionary: novelTranslations.get(storyKey, variant),
+    titleDictionary: translationState.dictionaryVariant === variant ? translationState.dictionaries.titles : null,
+  })
+}
+
 /** 只有地址带 `?debug=1` 时才显示指令检查器入口；默认隐藏。 */
 const DEBUG_ENABLED = new URLSearchParams(window.location.search).get('debug') === '1'
 /** 流畅模式在页面内只保留一份运行时值；持久化失败也不影响本次浏览。 */
@@ -244,7 +364,7 @@ function isAudioMissing(item) {
 }
 
 /** @param {object} story - 剧情行。 @returns {object} 单集下载入口状态。 */
-function episodeDownloadState(story) {
+function episodeDownloadState(story, displayTitle = story?.title || '本集剧情') {
   const key = typeof story?.key === 'string' ? story.key : ''
   const missing = Array.isArray(story?.missing) ? story.missing : []
   const blockers = Array.isArray(story?.blockers) ? story.blockers : []
@@ -261,7 +381,7 @@ function episodeDownloadState(story) {
     hidden: !key,
     disabled: complete,
     title,
-    ariaLabel: action + '「' + (story?.title || '本集剧情') + '」' + (audioOnly ? '的音频' : '的剧情素材'),
+    ariaLabel: action + '「' + displayTitle + '」' + (audioOnly ? '的音频' : '的剧情素材'),
   }
 }
 
@@ -419,6 +539,315 @@ const dom = {
   debugMeta: byId('paDebugMeta'),
   debugFoot: byId('paDebugFoot'),
   debugClose: document.querySelector('#paDebug [data-pa-debug-close]'),
+  pluginSettingsBtn: byId('paPluginSettingsBtn'),
+  pluginSettingsSheet: byId('paPluginSettingsSheet'),
+  pluginSettingsScrim: byId('paPluginSettingsScrim'),
+  pluginSettingsClose: byId('paPluginSettingsClose'),
+  settingsPort: byId('paSettingsPort'),
+  settingsLan: byId('paSettingsLan'),
+  settingsAddress: byId('paSettingsAddress'),
+  settingsR18Mask: byId('paSettingsR18Mask'),
+  settingsHint: byId('paSettingsHint'),
+  settingsLanUrl: byId('paSettingsLanUrl'),
+  settingsSave: byId('paSettingsSave'),
+  translationEnabled: byId('paTranslationEnabled'),
+  translationVariant: byId('paTranslationVariant'),
+  translationUpdated: byId('paTranslationUpdated'),
+  translationStatus: byId('paTranslationStatus'),
+  translationRefresh: byId('paTranslationRefresh'),
+}
+
+let pluginSettingsRequest = 0
+let pluginSettingsBusy = false
+let savedPluginSettingsSnapshot = null
+
+function pluginSettingsSnapshot() {
+  return JSON.stringify({
+    port: dom.settingsPort.value,
+    lanEnabled: dom.settingsLan.checked,
+    lanAddress: dom.settingsAddress.value.trim() || '0.0.0.0',
+  })
+}
+
+function setPluginSettingsControlsDisabled(disabled) {
+  dom.settingsPort.disabled = disabled
+  dom.settingsLan.disabled = disabled
+  dom.settingsAddress.disabled = disabled
+  dom.settingsSave.disabled = disabled
+}
+
+function storeTranslationSetting(key, value) {
+  try {
+    window.localStorage.setItem(key, value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function syncTranslationControls() {
+  dom.translationEnabled.checked = translationState.enabled
+  dom.translationVariant.value = translationState.variant
+  dom.translationUpdated.textContent = translationState.updatedAt
+    ? '上次更新：' + new Intl.DateTimeFormat('zh-CN', {
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).format(translationState.updatedAt)
+    : '上次更新：尚未载入'
+  const status = translationState.status || (translationState.enabled ? '尚未载入' : '关闭')
+  dom.translationStatus.textContent = status + (translationState.storageWarning ? '；偏好未能保存' : '')
+  if (translationState.tone) dom.translationStatus.dataset.tone = translationState.tone
+  else dom.translationStatus.removeAttribute('data-tone')
+  dom.translationRefresh.disabled = !isLocal || !translationState.enabled || translationState.busy
+}
+
+function setPluginSettingsHint(message, tone = '') {
+  dom.settingsHint.textContent = message
+  dom.settingsHint.dataset.tone = tone
+}
+
+function renderLanUrl(doc) {
+  if (!doc?.lanEnabled) {
+    dom.settingsLanUrl.textContent = '局域网访问：未开启'
+    return
+  }
+  const address = doc.lanAddress === '0.0.0.0' ? '本机 IP' : (doc.lanAddress || '本机 IP')
+  dom.settingsLanUrl.textContent = `局域网访问：http://${address}:${doc.port || ''}/`
+}
+
+async function loadPluginSettings() {
+  const request = ++pluginSettingsRequest
+  savedPluginSettingsSnapshot = null
+  setPluginSettingsControlsDisabled(true)
+  setPluginSettingsHint('正在读取主机设置…')
+  try {
+    const response = await fetch('/api/settings', { cache: 'no-store', credentials: 'same-origin' })
+    if (!response.ok) throw new Error('HTTP ' + response.status)
+    const doc = await response.json()
+    if (request !== pluginSettingsRequest || dom.pluginSettingsSheet.hidden) return
+    dom.settingsPort.value = String(doc.port || '')
+    dom.settingsLan.checked = Boolean(doc.lanEnabled)
+    dom.settingsAddress.value = doc.lanAddress || '0.0.0.0'
+    savedPluginSettingsSnapshot = pluginSettingsSnapshot()
+    renderLanUrl(doc)
+    if (dom.settingsHint.textContent === '正在读取主机设置…') setPluginSettingsHint('')
+  } catch (error) {
+    if (request === pluginSettingsRequest && !dom.pluginSettingsSheet.hidden) {
+      setPluginSettingsHint('读取主机设置失败：' + errorMessage(error) + '。请检查本机服务状态后重试。', 'error')
+    }
+  } finally {
+    if (request === pluginSettingsRequest) {
+      if (savedPluginSettingsSnapshot === null) savedPluginSettingsSnapshot = pluginSettingsSnapshot()
+      setPluginSettingsControlsDisabled(false)
+    }
+  }
+}
+
+function renderCurrentLanUrl() {
+  renderLanUrl({
+    port: Number(dom.settingsPort.value) || 0,
+    lanEnabled: dom.settingsLan.checked,
+    lanAddress: dom.settingsAddress.value.trim() || '0.0.0.0',
+  })
+}
+
+async function savePluginSettings() {
+  if (!isLocal || pluginSettingsBusy) return
+  const port = Number(dom.settingsPort.value)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    dom.settingsPort.setAttribute('aria-invalid', 'true')
+    setPluginSettingsHint('端口必须是 1-65535 的整数。', 'error')
+    dom.settingsPort.focus()
+    return
+  }
+  dom.settingsPort.removeAttribute('aria-invalid')
+  const lanAddress = dom.settingsAddress.value.trim() || '0.0.0.0'
+  pluginSettingsBusy = true
+  setPluginSettingsControlsDisabled(true)
+  dom.settingsSave.textContent = '保存中…'
+  setPluginSettingsHint('正在保存…')
+  try {
+    const saved = await postTaskSettings({
+      port,
+      lanEnabled: dom.settingsLan.checked,
+      lanAddress,
+    })
+    dom.settingsPort.value = String(saved?.port ?? port)
+    dom.settingsLan.checked = Boolean(saved?.lanEnabled ?? dom.settingsLan.checked)
+    dom.settingsAddress.value = saved?.lanAddress || lanAddress
+    renderLanUrl(saved || { port, lanEnabled: dom.settingsLan.checked, lanAddress })
+    savedPluginSettingsSnapshot = pluginSettingsSnapshot()
+    setPluginSettingsHint('已保存。', 'success')
+  } catch (error) {
+    setPluginSettingsHint('保存失败：' + errorMessage(error) + '。请检查设置或本机服务状态后重试。', 'error')
+  } finally {
+    pluginSettingsBusy = false
+    setPluginSettingsControlsDisabled(false)
+    dom.settingsSave.textContent = '保存主机设置'
+  }
+}
+
+/** @returns {void} 按当前词典更新页面显示，不触碰目录对象与任务 key。 */
+function renderTranslationDisplays() {
+  if (!archive) return
+  renderChapterList()
+  const chapters = currentChapters()
+  const chapter = chapters[storyState.chapter]
+  if (chapter) {
+    const label = (storyState.arc === 'side' ? 'SIDE ' : 'CH ') + pad2(storyState.chapter + 1)
+    const title = chapterTitleResult(chapter)
+    const heading = label + ' · ' + title.text
+    dom.storyEpHead.textContent = heading
+    setStoryTitleMetadata(dom.storyEpHead, title, heading)
+    updatePicker(chapter)
+  } else {
+    setStoryTitleMetadata(dom.storyEpHead, { fallback: false })
+  }
+  if (!dom.chapterSheet.hidden) renderChapterSheet()
+
+  const byKey = new Map()
+  for (const story of [
+    ...(archive.main || []).flatMap((item) => item.stories),
+    ...(archive.side || []).flatMap((item) => item.stories),
+    ...archive.characters.flatMap((item) => item.stories),
+    ...(archive.unassigned || []),
+  ]) {
+    if (story?.key) byKey.set(story.key, story)
+  }
+  for (const row of document.querySelectorAll('.pa-ep-row')) {
+    const key = row.querySelector('[data-story-key]')?.dataset.storyKey
+    const story = byKey.get(key)
+    if (!story) continue
+    const titleResult = storyTitleResult(story.title || '', story.key)
+    const title = row.querySelector('.pa-ep-title')
+    if (title) {
+      const badge = title.querySelector('.pa-ep-r18')
+      title.replaceChildren(document.createTextNode(titleResult.text))
+      if (badge) title.append(badge)
+      setStoryTitleMetadata(title, titleResult)
+    }
+    const episodeButton = row.querySelector('.pa-ep')
+    if (episodeButton) setStoryTitleMetadata(episodeButton, titleResult, false)
+    for (const button of row.querySelectorAll('[data-story-key]')) {
+      button.dataset.storyTitle = titleResult.text || '本集剧情'
+      button.dataset.storyTitleFallback = String(titleResult.fallback)
+      if (button.matches('[data-pa-delete-story]')) {
+        const ariaLabel = '删除「' + (titleResult.text || '本集剧情') + '」的剧情资源'
+        setStoryTitleMetadata(button, titleResult, ariaLabel)
+        button.setAttribute('aria-label', titleResult.fallback
+          ? ariaLabel + '。' + STORY_TITLE_FALLBACK_HELP
+          : ariaLabel)
+      } else if (button.matches('[data-pa-download-story]')) {
+        const downloadState = episodeDownloadState(story, titleResult.text || '本集剧情')
+        button.title = downloadState.title
+        setStoryTitleMetadata(button, titleResult, downloadState.ariaLabel)
+        button.setAttribute('aria-label', titleResult.fallback
+          ? downloadState.ariaLabel + '。' + STORY_TITLE_FALLBACK_HELP
+          : downloadState.ariaLabel)
+      }
+    }
+  }
+  renderRoster()
+  if (detailId) {
+    const index = archive.characters.findIndex((item) => String(item.id) === detailId)
+    const character = index >= 0 ? archive.characters[index] : null
+    if (character) {
+      setDetailHeader(character, index)
+      updateDetailDownloads(character)
+      charGallery?.setName(displayCharacterName(character.name))
+    }
+  }
+  if (!dom.switchPop.hidden) renderSwitchList()
+  storyPlayer?.refreshTranslations()
+  charPlayer?.refreshTranslations()
+}
+
+async function loadStoryTitleOverrideTable() {
+  const root = library.root
+  const overrides = await loadStoryTitleOverrides(undefined, root)
+  if (library.root !== root) return
+  translationState.storyTitleOverrides = overrides
+  renderTranslationDisplays()
+}
+
+async function loadMasterTranslation({ refresh = false } = {}) {
+  if (!isLocal || !translationState.enabled) return false
+  const requestId = ++translationState.requestId
+  const variant = translationState.variant
+  translationState.busy = true
+  translationState.status = '正在读取词表…'
+  translationState.tone = ''
+  syncTranslationControls()
+  try {
+    const dictionaries = await translationLoader.loadMasterDictionaries(variant, { refresh })
+    if (requestId !== translationState.requestId || !translationState.enabled || variant !== translationState.variant) return false
+    translationState.dictionaries = dictionaries
+    translationState.dictionaryVariant = variant
+    translationState.updatedAt = Date.now()
+    translationState.storageWarning = !storeTranslationSetting(TRANSLATION_UPDATED_KEY, String(translationState.updatedAt))
+    translationState.status = `已载入 ${Object.keys(dictionaries.names).length} 个角色名、${Object.keys(dictionaries.titles).length} 个标题译名`
+    translationState.tone = 'success'
+    renderTranslationDisplays()
+    return true
+  } catch {
+    if (requestId === translationState.requestId) {
+      translationState.dictionaries = { titles: Object.create(null), names: Object.create(null) }
+      translationState.dictionaryVariant = ''
+      translationState.status = '读取失败，当前显示原文；可重试。'
+      translationState.tone = 'error'
+      renderTranslationDisplays()
+    }
+    return false
+  } finally {
+    if (requestId === translationState.requestId) {
+      translationState.busy = false
+      syncTranslationControls()
+    }
+  }
+}
+
+function loadCurrentNovelTranslations() {
+  if (!isLocal || !translationState.enabled) return
+  const variant = translationState.variant
+  for (const currentPlayer of [storyPlayer, charPlayer]) {
+    const key = currentPlayer?.currentStoryKey?.()
+    if (!key) continue
+    const story = { key, series: currentPlayer.currentStorySeries?.() ?? '' }
+    void novelTranslations.load(story, variant).then(() => {
+      if (translationState.enabled && translationState.variant === variant
+        && currentPlayer.currentStoryKey?.() === key) currentPlayer.refreshTranslations()
+    })
+  }
+}
+
+function changeTranslationEnabled(enabled) {
+  if (!isLocal) return
+  translationState.enabled = Boolean(enabled)
+  translationState.storageWarning = !storeTranslationSetting(TRANSLATION_ENABLED_KEY, String(translationState.enabled))
+  translationState.requestId += 1
+  translationState.busy = false
+  translationState.status = translationState.enabled ? '尚未载入' : '关闭'
+  translationState.tone = ''
+  syncTranslationControls()
+  renderTranslationDisplays()
+  if (translationState.enabled) {
+    void loadMasterTranslation()
+    loadCurrentNovelTranslations()
+  }
+}
+
+function changeTranslationVariant(variant) {
+  if (!isLocal) return
+  if (variant !== 'hans' && variant !== 'hant') return
+  translationState.variant = variant
+  translationState.storageWarning = !storeTranslationSetting(TRANSLATION_VARIANT_KEY, variant)
+  translationState.status = translationState.enabled ? '正在读取词表…' : '关闭'
+  translationState.tone = ''
+  syncTranslationControls()
+  renderTranslationDisplays()
+  if (translationState.enabled) {
+    void loadMasterTranslation()
+    loadCurrentNovelTranslations()
+  }
 }
 
 dom.deleteCharacter = el('button', 'pa-delete-character', '删除该角色资源')
@@ -440,10 +869,10 @@ function storyMaintenanceButton(label, title, ariaLabel) {
 }
 
 dom.chapterComplete = storyMaintenanceButton(
-  '补全资源', '补全缺失素材并修复旧代际派生文档', '补全当前章节缺失的剧情资源',
+  '补全资源', '补全缺失素材并重新导出本页剧情', '补全当前章节缺失的剧情资源',
 )
 dom.chapterRepair = storyMaintenanceButton(
-  '修复资源', '把已下载资源的代际身份修复为当前代际', '修复已下载剧情资源的代际身份',
+  '修复资源', '修复代际身份后重新下载本页剧情资源', '修复并补全当前章节的剧情资源',
 )
 dom.chapterDownload.after(dom.chapterComplete, dom.chapterRepair)
 dom.detailStoryMaintenance = el('div', 'pa-story-maintenance')
@@ -451,10 +880,10 @@ dom.detailStoryMaintenance.hidden = true
 dom.detailStoryMaintenance.setAttribute('role', 'group')
 dom.detailStoryMaintenance.setAttribute('aria-label', '角色剧情资源操作')
 dom.detailComplete = storyMaintenanceButton(
-  '补全资源', '补全缺失素材并修复旧代际派生文档', '补全当前角色缺失的剧情资源',
+  '补全资源', '补全缺失素材并重新导出本页剧情', '补全当前角色缺失的剧情资源',
 )
 dom.detailRepair = storyMaintenanceButton(
-  '修复资源', '把已下载资源的代际身份修复为当前代际', '修复已下载剧情资源的代际身份',
+  '修复资源', '修复代际身份后重新下载本页剧情资源', '修复并补全当前角色的剧情资源',
 )
 dom.detailStoryMaintenance.append(dom.detailComplete, dom.detailRepair)
 dom.dlStoryMenu.after(dom.detailStoryMaintenance)
@@ -908,14 +1337,17 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
   /** @returns {void} 按当前状态更新舞台无障碍名称。 */
   function updateStageLabel() {
     let label = '剧情舞台，尚未选择章节'
+    let title = null
     if (story) {
-      if (status === 'blocked') label = '无法播放：' + story.title
-      else if (status === 'error') label = '播放失败：' + story.title
-      else if (status === 'playing') label = '自动播放：' + story.title
-      else if (status === 'ended') label = '本章结束：' + story.title
-      else label = '推进：' + story.title
+      title = storyTitleResult(story.title || '未命名章节', story.key)
+      if (status === 'blocked') label = '无法播放：' + title.text
+      else if (status === 'error') label = '播放失败：' + title.text
+      else if (status === 'playing') label = '自动播放：' + title.text
+      else if (status === 'ended') label = '本章结束：' + title.text
+      else label = '推进：' + title.text
     }
-    nodes.stage.setAttribute('aria-label', label)
+    setStoryTitleMetadata(nodes.stage, title || { fallback: false }, label)
+    nodes.stage.setAttribute('aria-label', title?.fallback ? `${label}。${STORY_TITLE_FALLBACK_HELP}` : label)
   }
 
   /** @returns {void} 同步按钮可用状态与标签。 */
@@ -1046,12 +1478,27 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
   function applyContext() {
     if (!context) return
     nodes.tag.textContent = `${context.tagBase} / ${context.unit} ${pad2(index + 1)}`
-    nodes.depth.textContent = context.depth
+    nodes.depth.textContent = displayCharacterName(context.depthName || '') || context.depth
     nodes.coverLabel.textContent = context.coverLabel || context.tagBase
     nodes.coverNo.textContent = pad2(context.no ?? index + 1)
     nodes.cover.dataset.seed = String((context.seed ?? 0) % 4)
     nodes.cover.dataset.tone = context.tone || 'violet'
-    nodes.title.textContent = story ? story.title : '未选择章节'
+    const title = story ? storyTitleResult(story.title || '', story.key) : null
+    nodes.title.textContent = title?.text ?? '未选择章节'
+    setStoryTitleMetadata(nodes.title, title || { fallback: false })
+  }
+
+  /**
+   * 记住当前这一集在播放时缺件，供「补全资源」重新提交。
+   *
+   * 目录把这一集标为可播放、`missing` 为空时，`storyCompletionKeys` 不会选它；
+   * 运行期真正取不到文件（404）才是唯一证据，所以这里按当前集补进
+   * {@link brokenStoryKeys}。没有模型或素材的提示只是提示，不阻断文字播放。
+   *
+   * @returns {void}
+   */
+  function markBrokenStory() {
+    if (typeof story?.key === 'string' && story.key) brokenStoryKeys.add(story.key)
   }
 
   /**
@@ -1071,6 +1518,7 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
       image.src = url
     })))
     for (const url of failed) failedAssets.add(url)
+    if (failed.length) markBrokenStory()
   }
 
   /**
@@ -1085,6 +1533,9 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
       nodes,
       program: loaded,
       story,
+      translateName: displayCharacterName,
+      translateStoryText: (text) => displayNovelText(text, story?.key || ''),
+      translateStoryTitle: (title) => displayNovelTitle(title, story?.key || ''),
       assetBase: library.assetBase,
       sceneBase: derivedBase(library.root, library.generation),
       windowPath: library.ui,
@@ -1104,6 +1555,9 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
       },
       onLive2dNotice: (reason) => {
         live2dNote = reason
+        // 404 说明目录和索引都认为素材已下载，实际文件却不在；记住这一集，
+        // 让「补全资源」能带上 repair_missing 重新提交，而不是只显示提示。
+        if (/HTTP 404/u.test(String(reason ?? ''))) markBrokenStory()
         updateNotice()
       },
     })
@@ -1145,6 +1599,16 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
     updateControls()
     updateStageLabel()
     if (pendingCatalogRefresh) resumePendingCatalogRefresh()
+  }
+
+  function requestNovelTranslation(key, series = '') {
+    if (!isLocal || !translationState.enabled || typeof key !== 'string' || !key) return
+    const variant = translationState.variant
+    void novelTranslations.load({ key, series }, variant).then(() => {
+      if (translationState.enabled && translationState.variant === variant && api.currentStoryKey?.() === key) {
+        api.refreshTranslations()
+      }
+    })
   }
 
   /** @param {unknown} error - 播放中止原因。 @returns {void} */
@@ -1387,6 +1851,7 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
       updateStageLabel()
       return
     }
+    requestNovelTranslation(current.key, current.series)
     status = 'loading'
     nodes.time.textContent = '读取中'
     setStatus('读取剧情程序…')
@@ -1611,6 +2076,13 @@ function createPlayer(host, { cover: coverEnabled = false, onIndexChange } = {})
     /** 播放器占用中：正在播放、暂停在某一集或正在读取。软刷新会重建队列，必须避开这些状态。 */
     isBusy: () => status === 'playing' || status === 'ready' || status === 'loading',
     currentIndex: () => index,
+    currentStoryKey: () => story?.key ?? '',
+    currentStorySeries: () => story?.series ?? '',
+    refreshTranslations() {
+      applyContext()
+      updateStageLabel()
+      player?.refreshTranslation()
+    },
     exitFullscreen: () => fullscreen.exit(),
     destroy() {
       token += 1
@@ -1705,7 +2177,11 @@ function chapterRow(chapter, index, active, arc) {
   button.append(el('span', 'pa-ch-tick'), el('span', 'pa-ch-depth', depth))
   const main = el('span', 'pa-ch-main')
   const line = el('span', 'pa-ch-line')
-  line.append(el('span', 'pa-ch-no', label), el('span', 'pa-ch-name', chapter.title || '未命名章节'))
+  const title = storyTitleResult(chapter.title || '未命名章节', chapter.stories?.[0]?.key || '')
+  const titleNode = el('span', 'pa-ch-name', title.text)
+  setStoryTitleMetadata(titleNode, title)
+  setStoryTitleMetadata(button, title, label + ' · ' + title.text)
+  line.append(el('span', 'pa-ch-no', label), titleNode)
   const meta = el('span', 'pa-ch-meta', `${chapter.stories.length} 集 · 可播放 ${chapter.playable}`)
   const bar = el('span', 'pa-ch-bar')
   bar.setAttribute('aria-hidden', 'true')
@@ -1737,11 +2213,15 @@ function episodeRow(story, index, active, unit = 'EP', { cover = '' } = {}) {
   const button = el('button', 'pa-ep' + (active ? ' is-active' : '') + (story.playable ? '' : ' is-blocked') + (cover ? ' has-cover' : ''))
   button.type = 'button'
   button.dataset.episode = String(index)
+  button.dataset.storyKey = String(story.key || '')
   button.setAttribute('aria-pressed', active ? 'true' : 'false')
   const notices = [...story.blockers, ...story.missing, ...story.warnings]
   if (notices.length > 0) button.title = notices.join('；')
   const body = el('span', 'pa-ep-body')
-  const title = el('span', 'pa-ep-title', story.title)
+  const titleResult = storyTitleResult(story.title || '未命名章节', story.key)
+  const title = el('span', 'pa-ep-title', titleResult.text)
+  setStoryTitleMetadata(title, titleResult)
+  setStoryTitleMetadata(button, titleResult, false)
   if (isR18Story(story)) {
     const badge = el('span', 'pa-ep-r18', 'R18')
     badge.setAttribute('translate', 'no')
@@ -1774,21 +2254,30 @@ function episodeRow(story, index, active, unit = 'EP', { cover = '' } = {}) {
   download.type = 'button'
   download.dataset.paDownloadStory = 'true'
   download.dataset.storyKey = String(story.key || '')
-  download.dataset.storyTitle = String(story.title || '本集剧情')
-  const downloadState = episodeDownloadState(story)
+  download.dataset.storyTitle = titleResult.text || '本集剧情'
+  download.dataset.storyTitleFallback = String(titleResult.fallback)
+  const downloadState = episodeDownloadState(story, titleResult.text || '本集剧情')
   download.hidden = !isLocal || downloadState.hidden
   download.disabled = downloadState.disabled
   download.title = downloadState.title
-  download.setAttribute('aria-label', downloadState.ariaLabel)
+  setStoryTitleMetadata(download, titleResult, downloadState.ariaLabel)
+  download.setAttribute('aria-label', titleResult.fallback
+    ? downloadState.ariaLabel + '。' + STORY_TITLE_FALLBACK_HELP
+    : downloadState.ariaLabel)
   download.append(downloadIcon())
   const remove = el('button', 'pa-ep-delete')
   remove.type = 'button'
   remove.dataset.paDeleteStory = 'true'
   remove.dataset.storyKey = String(story.key || '')
-  remove.dataset.storyTitle = String(story.title || '本集剧情')
+  remove.dataset.storyTitle = titleResult.text || '本集剧情'
+  remove.dataset.storyTitleFallback = String(titleResult.fallback)
   remove.hidden = !isLocal || !story.key
   remove.title = '删除本集资源'
-  remove.setAttribute('aria-label', '删除「' + (story.title || '本集剧情') + '」的剧情资源')
+  const removeLabel = '删除「' + (titleResult.text || '本集剧情') + '」的剧情资源'
+  setStoryTitleMetadata(remove, titleResult, removeLabel)
+  remove.setAttribute('aria-label', titleResult.fallback
+    ? removeLabel + '。' + STORY_TITLE_FALLBACK_HELP
+    : removeLabel)
   remove.setAttribute('aria-haspopup', 'dialog')
   remove.setAttribute('aria-controls', 'paDeleteSheet')
   remove.setAttribute('aria-expanded', 'false')
@@ -1850,7 +2339,11 @@ function filteredChapterEntries(chapters) {
   const q = normalize(storyState.search)
   return chapters
     .map((chapter, index) => ({ chapter, index }))
-    .filter(({ chapter }) => !q || normalize(chapter.title).includes(q))
+    .filter(({ chapter }) => {
+      if (!q) return true
+      const key = chapter.stories?.[0]?.key || ''
+      return normalize(chapter.title + ' ' + displayStoryTitle(chapter.title, key)).includes(q)
+    })
 }
 
 /**
@@ -1951,7 +2444,10 @@ function renderEpisodes(chapter, active) {
   dom.chapterDownload.hidden = !isLocal || !hasStoryKey || chapter.playable >= chapter.stories.length
   dom.chapterComplete.hidden = !isLocal
   dom.chapterRepair.hidden = !isLocal
-  dom.storyEpHead.textContent = label + ' · ' + (chapter.title || '未命名章节')
+  const title = chapterTitleResult(chapter)
+  const heading = label + ' · ' + title.text
+  dom.storyEpHead.textContent = heading
+  setStoryTitleMetadata(dom.storyEpHead, title, heading)
   dom.storyEpSub.textContent = `${chapter.stories.length} 集 · 可播放 ${chapter.playable}`
   dom.storyEpCount.textContent = chapter.stories.length + ' 集'
   if (chapter.stories.length === 0) {
@@ -1972,10 +2468,20 @@ function renderEpisodes(chapter, active) {
 /** @param {object|null} chapter - 当前章节。 @returns {void} */
 function updatePicker(chapter) {
   dom.pickerKicker.textContent = arcLabel(storyState.arc)
-  dom.pickerValue.textContent = chapter
-    ? (storyState.arc === 'side' ? 'SIDE ' : 'CH ') + pad2(storyState.chapter + 1) + ' · ' + (chapter.title || '未命名章节')
-    : '没有章节'
-  dom.chapterPicker.setAttribute('aria-label', '选择剧情章节，当前为' + arcLabel(storyState.arc))
+  if (chapter) {
+    const title = chapterTitleResult(chapter)
+    const heading = (storyState.arc === 'side' ? 'SIDE ' : 'CH ') + pad2(storyState.chapter + 1) + ' · ' + title.text
+    const label = '选择剧情章节，当前为' + arcLabel(storyState.arc)
+    dom.pickerValue.textContent = heading
+    setStoryTitleMetadata(dom.chapterPicker, title, label + '，' + heading)
+    dom.chapterPicker.setAttribute('aria-label', title.fallback
+      ? label + '，' + heading + '。' + STORY_TITLE_FALLBACK_HELP
+      : label)
+  } else {
+    dom.pickerValue.textContent = '没有章节'
+    setStoryTitleMetadata(dom.chapterPicker, { fallback: false })
+    dom.chapterPicker.setAttribute('aria-label', '选择剧情章节，当前为' + arcLabel(storyState.arc))
+  }
 }
 
 /** @returns {void} 渲染剧情视图。 */
@@ -1995,6 +2501,7 @@ function renderStory() {
     dom.chapterComplete.hidden = true
     dom.chapterRepair.hidden = true
     dom.chapterFoot.textContent = '共 0 章'
+    setStoryTitleMetadata(dom.storyEpHead, { fallback: false })
     renderPagination(dom.chapterPagination, { page: 1, totalPages: 1 }, moveChapterPage)
     renderPagination(dom.storyEpPagination, { page: 1, totalPages: 1 }, moveEpisodePage)
     updatePicker(null)
@@ -2254,8 +2761,9 @@ function matchesFilters(character) {
   const haystack = normalize([
     character.id,
     character.name,
+    displayCharacterName(character.name),
     ...sortedSkins(character.roster?.skins).map((skin) => skin.label),
-    ...character.stories.slice(0, 12).map((story) => story.title),
+    ...character.stories.slice(0, 12).flatMap((story) => [story.title, displayStoryTitle(story.title, story.key)]),
   ].join(' '))
   return q.split(/\s+/u).every((term) => haystack.includes(term))
 }
@@ -2318,7 +2826,7 @@ function rosterCard(character, index) {
 
   const body = el('span', 'pa-card-body')
   const name = el('span', 'pa-card-name')
-  name.append(el('strong', '', character.name || '角色 ' + character.id), el('small', '', '#' + character.id))
+  name.append(el('strong', '', characterName(character)), el('small', '', '#' + character.id))
   const portraitInfo = portraitResourceInfo(character)
   const voice = rosterVoiceInfo(character, batchGroups[String(character.id)]?.voice)
   // 角色卡不按皮肤计数：皮肤只是额外立绘，不是另一个单位。
@@ -2386,7 +2894,7 @@ function rosterCard(character, index) {
   favorite.dataset.favId = String(character.id)
   const pressed = favorites.has(String(character.id))
   favorite.setAttribute('aria-pressed', pressed ? 'true' : 'false')
-  favorite.setAttribute('aria-label', (pressed ? '取消收藏 ' : '收藏 ') + (character.name || character.id))
+  favorite.setAttribute('aria-label', (pressed ? '取消收藏 ' : '收藏 ') + characterName(character))
   const glyph = el('span', 'pa-fav-glyph', '★')
   glyph.setAttribute('aria-hidden', 'true')
   favorite.append(glyph)
@@ -2421,7 +2929,7 @@ function renderRoster() {
 
 /** @param {object} character - 角色。 @returns {string} 角色名。 */
 function characterName(character) {
-  return character?.name || (character ? '角色 ' + character.id : '角色')
+  return displayCharacterName(character?.name || '') || (character ? '角色 ' + character.id : '角色')
 }
 
 /** @returns {void} 同步所有收藏按钮与计数。 */
@@ -2649,6 +3157,7 @@ function buildCharacterStory(character, index, panel) {
       tagBase: 'CHAR ' + pad2(index + 1),
       unit: 'STORY',
       depth: characterName(character),
+      depthName: character.name || '',
       no: index + 1,
       seed: index % 4,
       tone: TONES[index % TONES.length],
@@ -2764,7 +3273,7 @@ function renderSwitchList() {
   if (!archive) return
   const q = normalize(dom.switchSearch.value)
   const list = archive.characters.map((character, index) => ({ character, index })).filter(({ character }) => (
-    !q || normalize(character.id + ' ' + character.name).includes(q)
+    !q || normalize(character.id + ' ' + character.name + ' ' + displayCharacterName(character.name)).includes(q)
   ))
   dom.switchList.replaceChildren(...list.map(({ character, index }) => {
     const item = el('button', 'pa-switch-item')
@@ -2903,10 +3412,32 @@ async function completeStoryResources(stories) {
   return submitted
 }
 
-/** @returns {Promise<boolean>} 是否提交成功。 */
-async function repairStoryResources() {
+/**
+ * 修复代际身份后重新下载同一范围的剧情资源。
+ *
+ * 修复任务只改写派生文档的身份字段，不补素材；同一游戏的任务按提交顺序排队，
+ * 所以紧接着提交的补全会排在修复之后，按当前代际重新导出这些集。
+ *
+ * @param {object[]} stories - 当前页面剧情行。
+ * @returns {Promise<boolean>} 是否提交成功。
+ */
+async function repairStoryResources(stories) {
   if (!isLocal) return false
-  return submitTask({ game: GAME, action: 'repair' }, '修复剧情资源')
+  const keys = [...new Set((Array.isArray(stories) ? stories : [])
+    .map((story) => story?.key)
+    .filter((key) => typeof key === 'string' && key))].sort()
+  const repaired = await submitTask({ game: GAME, action: 'repair' }, '修复剧情资源')
+  if (!repaired) return false
+  if (!keys.length) return true
+  return submitTask({
+    game: GAME,
+    story_keys: keys,
+    limit: 0,
+    quality: 'all',
+    layer: 'all',
+    allow_version_change: true,
+    repair_missing: true,
+  }, '补全剧情资源')
 }
 
 /**
@@ -2921,7 +3452,7 @@ async function downloadCharacter(kind) {
   const id = String(character.id)
   const groups = batchGroups[id] || { sprites: [], voice: [] }
   const stories = storyGroups[id] || { story: [], r18: [] }
-  const name = characterName(character)
+  const name = character.name || '角色 ' + id
   const base = { game: GAME, limit: 0, quality: 'all', layer: 'all', allow_version_change: true }
   if (kind === 'sprites') {
     if (!groups.sprites.length) {
@@ -3088,7 +3619,7 @@ function layerOpen() {
  * @returns {void}
  */
 function openLayer(sheet, scrim, trigger) {
-  if (layerState.sheet) closeLayer(false)
+  if (layerState.sheet && !closeLayer(false)) return
   const pending = hideTimers.get(sheet)
   if (pending) {
     window.clearTimeout(pending)
@@ -3111,11 +3642,14 @@ function openLayer(sheet, scrim, trigger) {
 /**
  * 关闭当前弹层。
  * @param {boolean} returnFocus - 是否把焦点还给触发按钮。
- * @returns {void}
+ * @returns {boolean} 弹层是否关闭。
  */
 function closeLayer(returnFocus = true) {
   const { sheet, scrim, trigger } = layerState
-  if (!sheet) return
+  if (!sheet) return true
+  if (sheet === dom.pluginSettingsSheet && savedPluginSettingsSnapshot !== null
+    && pluginSettingsSnapshot() !== savedPluginSettingsSnapshot
+    && !window.confirm('主机设置尚未保存，确定放弃更改吗？')) return false
   if (sheet === dom.taskSheet) {
     stopTaskPoll()
     taskCancelConfirm = { id: '', until: 0 }
@@ -3135,6 +3669,7 @@ function closeLayer(returnFocus = true) {
   }, 220)
   hideTimers.set(sheet, timer)
   if (returnFocus && trigger?.isConnected) trigger.focus({ preventScroll: true })
+  return true
 }
 
 /** @returns {void} 渲染章节选择弹层。 */
@@ -3147,9 +3682,14 @@ function renderChapterSheet() {
     const button = el('button', 'pa-sheet-item' + (index === storyState.chapter ? ' is-active' : ''))
     button.type = 'button'
     button.dataset.chapterIndex = String(index)
+    const title = chapterTitleResult(chapter)
+    const label = (storyState.arc === 'side' ? 'SIDE ' : 'CH ') + pad2(index + 1)
+    const name = el('span', 'n', title.text)
+    setStoryTitleMetadata(name, title)
+    setStoryTitleMetadata(button, title, label + ' · ' + title.text)
     button.append(
-      el('span', 'd', (storyState.arc === 'side' ? 'S' : 'CH ') + pad2(index + 1)),
-      el('span', 'n', chapter.title || '未命名章节'),
+      el('span', 'd', label),
+      name,
       el('span', 'm', chapter.stories.length + ' 集'),
     )
     item.append(button)
@@ -3611,11 +4151,13 @@ function checkViewReload(tasks) {
   if (!pendingViewTasks.size) stopViewTaskPoll()
   if (deletionCompleted) pendingDeleteGenerationCheck = true
   if (repairCompleted) pendingRepairReload = true
-  if (repairCompleted) {
+  // 修复之后还排着补全任务时先不刷新:等这一轮任务全部结束再重载,
+  // 否则修复一完成就重载,补全的结果和进度看不到。
+  if (pendingRepairReload && !pendingViewTasks.size) {
     requestCatalogRefresh()
     return
   }
-  if (completed) requestCatalogRefresh()
+  if (completed && !repairCompleted) requestCatalogRefresh()
 }
 
 /** @returns {Promise<void>} 更新本游戏任务列表与更新坞快照。 */
@@ -4288,6 +4830,7 @@ async function boot(sessionReady) {
   try {
     const config = await loadConfig()
     library.root = config.libraryRoot
+    void loadStoryTitleOverrideTable()
     let manifest
     try {
       manifest = parseManifest(await fetchJson(library.root.replace(/\/$/u, '') + '/manifest.json'))
@@ -4381,12 +4924,18 @@ dom.chapterComplete.addEventListener('click', () => {
   const chapter = currentChapters()[storyState.chapter]
   void completeStoryResources(chapter?.stories)
 })
-dom.chapterRepair.addEventListener('click', () => { void repairStoryResources() })
+dom.chapterRepair.addEventListener('click', () => {
+  const chapter = currentChapters()[storyState.chapter]
+  void repairStoryResources(chapter?.stories)
+})
 dom.detailComplete.addEventListener('click', () => {
   const character = archive?.characters.find((item) => String(item.id) === detailId)
   void completeStoryResources(character?.stories)
 })
-dom.detailRepair.addEventListener('click', () => { void repairStoryResources() })
+dom.detailRepair.addEventListener('click', () => {
+  const character = archive?.characters.find((item) => String(item.id) === detailId)
+  void repairStoryResources(character?.stories)
+})
 dom.storyEpList.addEventListener('click', (event) => {
   if (handleEpisodeDeleteClick(event)) return
   if (handleEpisodeDownloadClick(event)) return
@@ -4465,7 +5014,7 @@ dom.deleteCharacter.addEventListener('click', () => {
   const character = archive?.characters.find((item) => String(item.id) === detailId)
   if (!character) return
   openDeleteConfirm({
-    kind: 'character', id: String(character.id), name: characterName(character),
+    kind: 'character', id: String(character.id), name: character.name || '角色 ' + character.id,
   }, dom.deleteCharacter)
 })
 dom.deleteCancel.addEventListener('click', cancelDeleteConfirm)
@@ -4538,7 +5087,7 @@ document.addEventListener('keydown', (event) => {
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Tab' || !layerOpen()) return
   const focusables = [...layerState.sheet.querySelectorAll(
-    'button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+    'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
   )].filter((node) => node.offsetParent !== null)
   if (focusables.length === 0) return
   const first = focusables[0]
@@ -4579,6 +5128,28 @@ document.addEventListener('keydown', (event) => {
 })
 
 dom.batchBtn.addEventListener('click', openBatch)
+dom.pluginSettingsBtn.addEventListener('click', () => {
+  if (!isLocal) return
+  syncTranslationControls()
+  dom.settingsR18Mask.checked = readR18Masked()
+  setPluginSettingsHint('')
+  openLayer(dom.pluginSettingsSheet, dom.pluginSettingsScrim, dom.pluginSettingsBtn)
+  void loadPluginSettings()
+})
+dom.pluginSettingsClose.addEventListener('click', () => closeLayer(true))
+dom.pluginSettingsScrim.addEventListener('click', () => closeLayer(true))
+dom.settingsLan.addEventListener('change', renderCurrentLanUrl)
+dom.settingsPort.addEventListener('input', renderCurrentLanUrl)
+dom.settingsAddress.addEventListener('input', renderCurrentLanUrl)
+dom.settingsR18Mask.addEventListener('change', () => {
+  const masked = dom.settingsR18Mask.checked
+  writeR18Masked(masked)
+  applyR18Mask(document.documentElement, masked)
+})
+dom.settingsSave.addEventListener('click', () => { void savePluginSettings() })
+dom.translationEnabled.addEventListener('change', () => changeTranslationEnabled(dom.translationEnabled.checked))
+dom.translationVariant.addEventListener('change', () => changeTranslationVariant(dom.translationVariant.value))
+dom.translationRefresh.addEventListener('click', () => { void loadMasterTranslation({ refresh: true }) })
 
 // 事件对象不能当成 hash 传进 applyRoute，否则会被解析成未知路由并跳回剧情。
 window.addEventListener('hashchange', () => applyRoute())
@@ -4587,6 +5158,8 @@ window.addEventListener('popstate', () => applyRoute())
 const sessionReady = readSessionLocal().then((local) => {
   isLocal = local
   document.documentElement.dataset.remote = local ? '0' : '1'
+  dom.pluginSettingsBtn.hidden = !local
+  syncTranslationControls()
   syncDeleteAvailability()
   syncStoryMaintenanceAvailability()
   if (local) {
@@ -4603,9 +5176,12 @@ const sessionReady = readSessionLocal().then((local) => {
   }
   return local
 })
-void boot(sessionReady).then(() => showLaunchNoticeOnce('dotabyss', {
-  title: '像素深渊',
-  message: '本页只读取本机档案；主线、支线与角色剧情按已下载内容显示。剧情播放器是自制实现，可能与官方客户端有细微差异；原生客户端的像素舞台没有搬过来。R18 封面跟随主页的遮罩设置。',
-  tone: 'info',
-  timeout: 10000,
-}))
+void boot(sessionReady).then(() => {
+  if (isLocal && translationState.enabled && archive) void loadMasterTranslation()
+  showLaunchNoticeOnce('dotabyss', {
+    title: '像素深渊',
+    message: '本页只读取本机档案；主线、支线与角色剧情按已下载内容显示。剧情播放器是自制实现，可能与官方客户端有细微差异；原生客户端的像素舞台没有搬过来。R18 封面跟随主页的遮罩设置。',
+    tone: 'info',
+    timeout: 10000,
+  })
+})

@@ -138,6 +138,9 @@ export class DotabyssPlayer {
    * @param {number} [options.mosaicScale] - 马赛克强度档位：1 标准，0.5 弱码，0.25 更弱。
    * @param {number} [options.live2dScale] - 动态 CG 取景缩放：1 原版，小于 1 拉远看全。
    * @param {Function} [options.fetchImpl] - 可注入 fetch。
+   * @param {(name: string) => string} [options.translateName] - 仅用于对白说话人显示的名称转换。
+   * @param {(text: string) => string} [options.translateStoryText] - 剧情正文的显示转换。
+   * @param {(title: string) => string} [options.translateStoryTitle] - 标题覆盖层的显示转换。
    * @param {Function} [options.onLine] - 每句对白回调。
    * @param {Function} [options.onEnd] - 播放结束回调。
    * @param {Function} [options.onError] - 错误回调。
@@ -160,6 +163,9 @@ export class DotabyssPlayer {
     mosaicScale = DEFAULT_MOSAIC_SCALE,
     live2dScale = 1,
     fetchImpl = globalThis.fetch,
+    translateName = (name) => name,
+    translateStoryText = (text) => text,
+    translateStoryTitle = (title) => title,
     onLine = () => {},
     onEnd = () => {},
     onError = () => {},
@@ -204,6 +210,9 @@ export class DotabyssPlayer {
       ? Math.min(3, Math.max(0.25, Number(live2dScale)))
       : 1
     this.onLive2dNotice = onLive2dNotice
+    this.translateName = typeof translateName === 'function' ? translateName : (name) => name
+    this.translateStoryText = typeof translateStoryText === 'function' ? translateStoryText : (text) => text
+    this.translateStoryTitle = typeof translateStoryTitle === 'function' ? translateStoryTitle : (title) => title
     this.live = null
     this.live2dId = ''
     this.live2dNote = ''
@@ -221,6 +230,8 @@ export class DotabyssPlayer {
     this.fastForward = false
     this.typing = false
     this.fullText = ''
+    this.textSource = ''
+    this.speakerRaw = ''
     this.speakerName = ''
     this.narrationMode = false
     this.line = -1
@@ -729,12 +740,15 @@ export class DotabyssPlayer {
   showText(action, instant) {
     globalThis.clearTimeout(this.typeTimer)
     const narration = ['messagetextcenter', 'messagetextunder'].includes(action.op)
-    const speaker = action.speaker === '<user>' ? 'プレイヤー' : String(action.speaker ?? '')
-    const text = plainStoryText(action.text)
+    const speakerRaw = action.speaker === '<user>' ? 'プレイヤー' : String(action.speaker ?? '')
+    const speaker = String(this.translateName(speakerRaw) ?? speakerRaw)
+    this.textSource = String(action.text ?? '')
+    const text = this.displayBodyText(this.textSource)
     // 章节标题与对白共用一层覆盖层：第一句对白出现时标题必须让位，否则会
     // 一直停在画面中央（参考实现同样在台词开始时收起 overlay）。
     if (!narration) this.scene.overlay.hidden = true
     this.fullText = text
+    this.speakerRaw = speakerRaw
     this.speakerName = speaker
     this.narrationMode = narration
     // 有原生窗口时对白交给它画；旁白（居中/底部大字）仍走 CSS 覆盖层，因为
@@ -789,6 +803,30 @@ export class DotabyssPlayer {
     type()
   }
 
+  /** @param {string} source - 脚本正文。 @returns {string} 清理标记并按当前词典转换的正文。 */
+  displayBodyText(source) {
+    const plain = plainStoryText(source)
+    const exact = String(this.translateStoryText(source) ?? source)
+    return plainStoryText(exact !== source ? exact : this.translateStoryText(plain) ?? plain)
+  }
+
+  /** @returns {void} 按当前词典刷新已显示的正文、标题与说话人。 */
+  refreshTranslation() {
+    const speaker = String(this.translateName(this.speakerRaw) ?? this.speakerRaw)
+    this.speakerName = speaker
+    this.window?.setSpeaker(speaker)
+    this.nodes.speaker.textContent = speaker
+    this.nodes.speaker.hidden = !speaker || this.narrationMode
+    this.fullText = this.displayBodyText(this.textSource)
+    globalThis.clearTimeout(this.typeTimer)
+    this.typing = false
+    this.nodes.line.className = 'pa-line' + (this.fullText.includes('\n') ? ' is-multiline' : '')
+    this.writeText(this.fullText)
+    this.window?.setMarker(!this.narrationMode)
+    this.scene?.refreshTranslation()
+    this.ui?.refreshTranslations()
+  }
+
   /**
    * 把文本写进当前文本节点。
    * @param {string} value - 文本。
@@ -812,6 +850,9 @@ export class DotabyssPlayer {
     this.nodes.text.hidden = true
     this.nodes.dialogue.hidden = true
     this.nodes.narration.hidden = true
+    this.textSource = ''
+    this.fullText = ''
+    this.speakerRaw = ''
     this.nodes.speaker.textContent = ''
     this.nodes.line.textContent = ''
     this.nodes.narration.textContent = ''
