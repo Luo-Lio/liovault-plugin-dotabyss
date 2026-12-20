@@ -40,12 +40,20 @@ export class StoryAudio {
     now = () => performance.now(),
     setTimer = defaultSetTimer,
     clearTimer = defaultClearTimer,
+    createAudioContext = () => {
+      const Context = globalThis.AudioContext || globalThis.webkitAudioContext
+      return Context ? new Context() : null
+    },
   } = {}) {
     this.createAudio = createAudio
     this.asset = asset
     this.now = now
     this.setTimer = setTimer
     this.clearTimer = clearTimer
+    this.createAudioContext = createAudioContext
+    // 口型分析用的 WebAudio 上下文按需创建；没有 WebAudio 时保持 undefined，
+    // 语音照常播放，只是没有口型。
+    this.context = undefined
     this.channels = new Map()
     this.levels = { voice: 1, bgm: 1, bgv: 1, se: 1 }
     this.ducks = new Map()
@@ -184,11 +192,76 @@ export class StoryAudio {
       if (typeof audio.addEventListener === 'function') audio.addEventListener('ended', channel.onEnded)
       else audio.onended = channel.onEnded
       this.duck('voice', VOICE_DUCK_FACTOR, channel)
+      this.attachAnalyser(channel)
     }
     audio.volume = this.channelVolume(channel)
     audio.play().catch(() => {})
     if (fade > 0) this.ramp(channel, volume, fade)
     return channel
+  }
+
+  /**
+   * 给语音通道接上频谱分析，供动态 CG 的口型使用。
+   *
+   * 只对语音做：BGM 与音效不驱动口型。没有 WebAudio 或浏览器拒绝时静默跳过，
+   * 语音仍按原来的 ``Audio`` 元素播放，不因为分析失败而变哑。
+   *
+   * @param {object} channel - 语音通道。
+   * @returns {void}
+   */
+  attachAnalyser(channel) {
+    if (this.context === undefined) {
+      try {
+        this.context = this.createAudioContext()
+      } catch {
+        this.context = null
+      }
+    }
+    const context = this.context
+    if (!context || typeof context.createMediaElementSource !== 'function') return
+    let source = null
+    try {
+      source = context.createMediaElementSource(channel.audio)
+      const analyser = context.createAnalyser()
+      analyser.fftSize = 256
+      analyser.smoothingTimeConstant = 0.65
+      source.connect(analyser)
+      analyser.connect(context.destination)
+      channel.source = source
+      channel.analyser = analyser
+      channel.samples = new Uint8Array(analyser.fftSize)
+      context.resume?.().catch(() => {})
+    } catch {
+      // 分析链建不起来时把声音接回输出，别因为接管了音频源而静音。
+      try {
+        source?.connect(context.destination)
+      } catch {}
+      channel.source = source
+      channel.analyser = null
+    }
+  }
+
+  /**
+   * 当前语音的响度，0 到 1，供口型开合使用。
+   *
+   * 用波形数据的均方根近似说话音量；没有说话声时返回 0。没有分析器（无
+   * WebAudio、测试环境）也返回 0，调用方据此保持嘴部动画原样。
+   *
+   * @returns {number} 口型开合程度。
+   */
+  voiceLevel() {
+    const channel = this.channels.get('voice')
+    const analyser = channel?.analyser
+    if (!analyser || !channel.samples) return 0
+    analyser.getByteTimeDomainData(channel.samples)
+    let sum = 0
+    for (const sample of channel.samples) {
+      const value = (sample - 128) / 128
+      sum += value * value
+    }
+    const rms = Math.sqrt(sum / channel.samples.length)
+    // 说话声的 RMS 通常不到 0.2，放大后落在口型开合的有效区间；底噪先切掉。
+    return Math.min(1, Math.max(0, (rms - 0.01) * 4))
   }
 
   /**
@@ -225,6 +298,8 @@ export class StoryAudio {
       channel.audio.removeEventListener?.('ended', channel.onEnded)
       if (channel.audio.onended === channel.onEnded) channel.audio.onended = null
     }
+    channel.source?.disconnect?.()
+    channel.analyser?.disconnect?.()
     channel.audio.pause()
     channel.audio.removeAttribute('src')
   }

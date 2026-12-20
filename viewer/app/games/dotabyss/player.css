@@ -14,8 +14,8 @@
   overflow: hidden;
   background: #000;
   color: #fff;
-  /* 立绘与背景按游戏原生字体族渲染日文；找不到时由系统回退。 */
-  font-family: "Yu Gothic", Meiryo, "Noto Sans JP", "Hiragino Kaku Gothic ProN", sans-serif;
+  /* 与页面外壳同一套中文字体：原文与汉化译文共用，避免一段日文一段中文两种字形。 */
+  font-family: var(--pa-body, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif);
   isolation: isolate;
   pointer-events: none;
 }

@@ -474,12 +474,16 @@ export class LiveStage {
    * @param {boolean} [options.postProcess] - 是否启用泛光与色差；缺省启用。
    * @param {number} [options.mosaicScale] - 马赛克块缩放；1 为原样，0.5 为弱码。
    * @param {number} [options.frameScale] - 取景缩放；1 为原版，小于 1 拉远看全，大于 1 推近。
+   * @param {(() => number|null)|null} [options.mouth] - 口型开合来源；返回 null 表示当前没有说话声。
    */
-  constructor({ layer, asset, fetchJson, clock, pixelBudget = FRAME_PIXELS, postProcess = true, mosaicScale = 1, frameScale = 1 }) {
+  constructor({ layer, asset, fetchJson, clock, pixelBudget = FRAME_PIXELS, postProcess = true, mosaicScale = 1, frameScale = 1, mouth = null }) {
     this.layer = layer
     this.asset = asset
     this.fetchJson = fetchJson
     this.clock = clock
+    this.mouth = mouth
+    this.mouthIds = []
+    this.mouthActive = false
     this.pixelBudget = pixelBudget
     this.postProcessEnabled = postProcess !== false
     this.mosaicScale = mosaicScale
@@ -621,6 +625,12 @@ export class LiveStage {
     this.modelId = document.model
     this.tracks = new MotionTracks(performance)
     this.tracks.initialize(time)
+    // 口型只驱动基础张嘴参数；多角色模型带后缀的嘴部参数留给各自的动画。
+    const parameterIds = typeof model.internalModel?.coreModel?.getParameterIds === 'function'
+      ? model.internalModel.coreModel.getParameterIds()
+      : []
+    this.mouthIds = parameterIds.filter((id) => id === 'ParamMouthOpenY')
+    this.mouthActive = false
     // 后处理在线性空间里合成，材质层据此决定要不要把贴图解码到线性；顺序不能反。
     // 材质层装不上时贴图仍按 sRGB 写，后期必须一起撤掉，否则场景会被当线性再编码一次。
     const post = this.installPostProcess(model, materials)
@@ -792,6 +802,31 @@ export class LiveStage {
       else if (item.target === 'PartOpacity') core.setPartOpacityById(item.id, item.value)
       else core.setParameterValueById(item.id, item.value)
     }
+    this.applyMouth(core)
+  }
+
+  /**
+   * 把当前语音响度写进嘴部参数。
+   *
+   * 官方在语音播放期间用音频频谱驱动 ``ParamMouthOpenY``，语音结束后交还给
+   * 表情动画。这里在有语音时覆盖该参数，语音一停先归零一次再放手，避免残留
+   * 半张嘴。没有分析器（无 WebAudio）时静默不动。
+   *
+   * @param {object} core - Cubism 模型核心。
+   * @returns {void}
+   */
+  applyMouth(core) {
+    if (!this.mouthIds.length || typeof this.mouth !== 'function') return
+    const level = this.mouth()
+    if (level === null || level === undefined) {
+      if (!this.mouthActive) return
+      this.mouthActive = false
+      for (const id of this.mouthIds) core.setParameterValueById(id, 0)
+      return
+    }
+    this.mouthActive = true
+    const value = Math.max(0, Math.min(1, Number(level) || 0))
+    for (const id of this.mouthIds) core.setParameterValueById(id, value)
   }
 
   /**
@@ -816,6 +851,7 @@ export class LiveStage {
     this.model = null
     this.modelId = ''
     this.document = null
+    this.mouthActive = false
     this.app?.ticker.stop()
     if (model) this.app?.stage.removeChild(model)
     this.layer.replaceChildren()

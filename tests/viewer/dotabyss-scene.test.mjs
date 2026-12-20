@@ -113,6 +113,7 @@ function harness() {
     camera,
     window: null,
     story: { actors: {}, program: { dot_stage: false } },
+    animations: new Set(),
     token: 0,
     sceneBase: '/scene',
     asset: (path) => path,
@@ -666,6 +667,58 @@ test('场景:charamove 的 EaseOut/Linear 是相对位移,Set 与 Target 是绝�
 
   await run(scene, 'charamove', ['chara_1', 'EaseOutTarget', 'X', '-300', '0.3'])
   assert.equal(record.x, -187.5)
+})
+
+test('场景:jump 按高度与时长做垂直跳跃，不是零位移震屏', async () => {
+  const { scene } = harness()
+  const record = actor(scene)
+  const calls = []
+  record.el.animate = (frames, options) => {
+    calls.push({ frames, options })
+    return { finished: Promise.resolve(), cancel() {} }
+  }
+
+  assert.equal(await run(scene, 'jump', ['CHARA', 'chara_1', '30', '0.25', '1', 'off', '0', 'CONT']), true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].options.duration, 250)
+  // 峰值向上偏移约 30px，最后一帧回到原位。
+  const peak = Math.max(...calls[0].frames.map((frame) => -Number(frame.translate.split(' ')[1].replace('px', ''))))
+  assert.ok(Math.abs(peak - 30) < 1, `peak ${peak}`)
+  assert.equal(calls[0].frames.at(-1).translate, '0 0')
+
+  // 负高度向下，次数让整段里出现多个来回。
+  await run(scene, 'jump', ['CHARA', 'chara_1', '-20', '0.5', '2', 'off', '0', 'CONT'])
+  assert.equal(calls[1].options.duration, 500)
+  assert.ok(calls[1].frames.some((frame) => frame.translate.startsWith('0 20')))
+})
+
+test('场景:shakeall 的第 5 个参数是时长,不是次数', async () => {
+  const { scene, camera } = harness()
+  const calls = []
+  camera.animate = (frames, options) => {
+    calls.push({ frames, options })
+    return { finished: Promise.resolve(), cancel() {} }
+  }
+
+  assert.equal(await run(scene, 'shakeall', ['40', '40', '0', '20', '0.25', 'off', '0']), true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].options.duration, 250)
+})
+
+test('场景:cameramove 的 Add/Linear 是相对位移,Set 与 Target 是绝对目标', async () => {
+  const { scene } = harness()
+
+  await run(scene, 'cameramove', ['Set', 'X', '100', '0'])
+  assert.equal(scene.cameraState.x, 100)
+
+  await run(scene, 'cameramove', ['Linear', 'X', '50', '0.5'])
+  assert.equal(scene.cameraState.x, 150)
+
+  await run(scene, 'cameramove', ['EaseInTarget', 'X', '-200', '0.5'])
+  assert.equal(scene.cameraState.x, -200)
+
+  await run(scene, 'cameramove', ['Set', 'Y', '-300', '0'])
+  assert.equal(scene.cameraState.y, -300)
 })
 
 test('场景:分层立绘按 1920/3072 换算到设计稿', async () => {

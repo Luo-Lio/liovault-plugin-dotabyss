@@ -586,6 +586,8 @@ export class DotabyssPlayer {
       postProcess: !this.smooth,
       mosaicScale: this.mosaicScale,
       frameScale: this.live2dScale,
+      // 口型只在语音真的在播时接管；没有声音就交还表情动画。
+      mouth: () => (this.audio?.voicePlaying ? this.audio.voiceLevel() : null),
     })
     await this.live.show(parsed, { time })
     this.live2dId = id

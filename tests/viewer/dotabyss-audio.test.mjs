@@ -82,6 +82,46 @@ test('语音播放时压低全部背景语音,结束后恢复原音量', async (
   assertClose(secondBgv.audio.volume, 0.2)
 })
 
+test('语音通道接上分析器后按波形响度给出 0 到 1 的口型值', async () => {
+  let connected = 0
+  const analyser = {
+    fftSize: 0,
+    smoothingTimeConstant: 0,
+    connect() {},
+    disconnect() {},
+    getByteTimeDomainData(samples) {
+      samples.fill(160)
+    },
+  }
+  const context = {
+    destination: {},
+    createMediaElementSource: () => ({
+      connect() {
+        connected += 1
+      },
+      disconnect() {},
+    }),
+    createAnalyser: () => analyser,
+    resume: () => Promise.resolve(),
+  }
+  const audio = new StoryAudio({
+    createAudio: () => fakeAudio(),
+    createAudioContext: () => context,
+    now: () => 0,
+    setTimer: () => 1,
+    clearTimer: () => {},
+  })
+
+  assert.equal(audio.voiceLevel(), 0)
+  audio.play('voice', 'voice.ogg', { kind: 'voice' })
+  // 波形偏离中点 0.25，扣掉底噪后约为 0.96。
+  assert.ok(Math.abs(audio.voiceLevel() - 0.96) < 1e-9)
+  assert.ok(connected >= 1)
+
+  await audio.stop('voice')
+  assert.equal(audio.voiceLevel(), 0)
+})
+
 test('停止 voice 与替换通道都会解除对应 duck', async () => {
   const { audio } = harness()
   const bgv = audio.play('bgv', 'bgv.ogg', { kind: 'bgv', volume: 0.6 })

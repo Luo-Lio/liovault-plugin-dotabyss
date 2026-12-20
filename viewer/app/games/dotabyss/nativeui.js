@@ -308,7 +308,7 @@ export class GlyphPainter {
    * @returns {void}
    */
   drawFallback(ctx, char, size, x, baseline, stroke, tint) {
-    ctx.font = `${size}px "Yu Gothic", Meiryo, sans-serif`
+    ctx.font = `${size}px "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Yu Gothic", Meiryo, sans-serif`
     ctx.textBaseline = 'alphabetic'
     if (stroke) {
       ctx.lineWidth = size * 0.12

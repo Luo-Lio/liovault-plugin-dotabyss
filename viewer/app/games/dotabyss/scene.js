@@ -768,6 +768,36 @@ export class StoryScene {
     animation.cancel()
   }
 
+  /**
+   * 角色跳跃：按正弦弧在垂直方向来回偏移，结束回到原位。
+   *
+   * 官方实现用「起点/终点互换」的线性插值加角度上限做循环；这里用同形状的
+   * 正弦近似，高度取脚本第三个参数（负值向下），整段时长为第四个参数，
+   * 来回次数为第五个参数。异步命令的延迟由引擎处理，不在这里重复等待。
+   *
+   * @param {HTMLElement|undefined} target - 角色、副图或特效宿主。
+   * @param {number} height - 跳跃高度，正值向上。
+   * @param {number} seconds - 整段时长。
+   * @param {number} times - 来回次数。
+   * @param {boolean} instant - 回看重放时直接跳过。
+   * @returns {Promise<void>}
+   */
+  async hop(target, height, seconds, times, instant) {
+    if (!target || instant || !target.animate || !(seconds > 0) || !Number.isFinite(height) || height === 0) return
+    const frames = []
+    const steps = Math.max(8, Math.round(12 * times))
+    for (let index = 0; index <= steps; index += 1) {
+      const phase = (index / steps) * times
+      frames.push({ translate: `0 ${-height * Math.abs(Math.sin(Math.PI * phase))}px` })
+    }
+    frames.push({ translate: '0 0' })
+    const animation = target.animate(frames, { duration: seconds * 1000 })
+    this.player.animations.add(animation)
+    await animation.finished.catch(() => {})
+    this.player.animations.delete(animation)
+    animation.cancel()
+  }
+
   /** @returns {void} 用当前词典重画仍可见的章节标题。 */
   refreshTranslation() {
     if (!this.titleText || this.overlay.hidden) return
@@ -1268,8 +1298,13 @@ export class StoryScene {
     ].includes(op)) {
       let duration = 0
       if (op === 'cameramove') {
+        // cameramove,<模式>,<轴>,<值>,<时长>：与 charamove 同一套模式名，
+        // Set 与 Target 结尾是绝对目标，其余（Add/Linear/EaseIn/EaseOut）是相对量。
         const axis = String(a[1]).toUpperCase() === 'Y' ? 'y' : 'x'
-        this.cameraState[axis] = number(a[2])
+        const mode = String(a[0] ?? '')
+        const absolute = /^Set$/iu.test(mode) || /Target$/iu.test(mode)
+        const value = number(a[2])
+        this.cameraState[axis] = absolute ? value : this.cameraState[axis] + value
         duration = number(a[3])
       } else if (op === 'camerazoom' || op === 'dotcamerazoom') {
         this.cameraState.scale = number(a[0], 1)
@@ -1303,16 +1338,42 @@ export class StoryScene {
       await player.animate(target, { filter: enabled(a[0]) ? 'blur(8px)' : 'none' }, number(a[2]), instant)
       return true
     }
-    if (op === 'jump' || op === 'shake' || op === 'shakeall') {
-      const all = op === 'shakeall'
-      const target = all ? player.camera : this.target(a[0], a[1])
+    if (op === 'jump') {
+      // 官方 NovelCmdJumpLogic 把参数交给 NovelModelChara.Jump：目标类型、目标、
+      // 跳跃高度（可为负）、整段时长、来回次数，其余是 on/off 与延迟。它不是
+      // 震屏，早先按零位移 shake 处理等于什么都不演。异步延迟已由引擎排程。
+      await this.hop(
+        this.target(a[0], a[1]),
+        number(a[2]),
+        number(a[3], 0.25),
+        Math.max(1, Math.round(number(a[4], 1))),
+        instant,
+      )
+      return true
+    }
+    if (op === 'shakeall') {
+      // shakeall,<x>,<y>,<次数>,<时长>,...：与 shake 不同，第 4 个参数是次数，
+      // 第 5 个才是时长。旧实现按 shake 的列位读成 20 秒震屏，脚本会卡住。
+      const unit = (player.stage.getBoundingClientRect().width / DESIGN_WIDTH) || 0.5
+      await this.shake(
+        player.camera,
+        number(a[0]) * unit,
+        number(a[1]) * unit,
+        number(a[4], 1),
+        number(a[3], 1),
+        instant,
+      )
+      return true
+    }
+    if (op === 'shake') {
+      const target = this.target(a[0], a[1])
       const unit = (player.stage.getBoundingClientRect().width / DESIGN_WIDTH) || 0.5
       await this.shake(
         target,
-        op === 'jump' ? 0 : number(a[all ? 0 : 2]) * unit,
-        op === 'jump' ? 0 : number(a[all ? 1 : op === 'jump' ? 2 : 3]) * unit,
-        number(a[op === 'jump' ? 3 : 4], 0.5),
-        number(a[all ? 3 : op === 'jump' ? 4 : 5], 1),
+        number(a[2]) * unit,
+        number(a[3]) * unit,
+        number(a[4], 0.5),
+        number(a[5], 1),
         instant,
       )
       return true

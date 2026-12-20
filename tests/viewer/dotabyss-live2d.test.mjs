@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { LIVE2D_FRAME_PIXELS } from '../../viewer/app/core/playback-settings.js'
-import { familyOf, hideDrawables, live2dFrameFit, MotionTracks, renderResolution, sampleChannel, shadedDrawables } from '../../viewer/app/games/dotabyss/live2d.js'
+import { familyOf, hideDrawables, live2dFrameFit, LiveStage, MotionTracks, renderResolution, sampleChannel, shadedDrawables } from '../../viewer/app/games/dotabyss/live2d.js'
 import { buildProfiles, orderedDrawables } from '../../viewer/app/games/dotabyss/live2d-materials.js'
 import { parseCatalog, parseLive2d, parsePerformance } from '../../viewer/app/games/dotabyss/dotabyss-catalog.js'
 
@@ -596,4 +596,32 @@ test('orderedDrawables:按材质队列重排,同队列保持 Cubism 原顺序', 
   // 空表与单层不产生越界或 NaN。
   assert.equal(orderedDrawables([], []).length, 0)
   assert.deepEqual([...orderedDrawables([7], [{ queue: 2450 }])], [0])
+})
+
+test('动态 CG 口型:有语音时覆盖 ParamMouthOpenY,语音结束后归零并放手', () => {
+  const written = []
+  const core = { setParameterValueById: (id, value) => written.push([id, value]) }
+  let level = 0.6
+  const stage = new LiveStage({
+    layer: {},
+    asset: (value) => value,
+    fetchJson: async () => ({}),
+    clock: () => 0,
+    mouth: () => level,
+  })
+  stage.model = { internalModel: { coreModel: core } }
+  stage.tracks = { values: () => [] }
+  stage.mouthIds = ['ParamMouthOpenY']
+
+  stage.apply(0)
+  assert.deepEqual(written.at(-1), ['ParamMouthOpenY', 0.6])
+
+  level = null
+  stage.apply(0)
+  assert.deepEqual(written.at(-1), ['ParamMouthOpenY', 0])
+
+  // 没有语音后不再每帧覆盖,表情动画重新接管嘴部。
+  const count = written.length
+  stage.apply(0)
+  assert.equal(written.length, count)
 })
