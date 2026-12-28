@@ -202,9 +202,13 @@ export function buildArchive(catalog) {
     if (!rosterFamilies.has(ownerId)) rosterFamilies.set(ownerId, [])
     rosterFamilies.get(ownerId).push(item)
   }
+  const legacyById = new Map(catalog.characters.map((character) => [character.id, character]))
   const ownerForId = (id) => {
     if (typeof id !== 'string') return id
     if (personByRowId.has(id)) return personByRowId.get(id)
+    // 七位主数据角色 id 的立绘键里带九位 art id;按 art 家族并到 roster 行。
+    const legacyArt = String(legacyById.get(id)?.portrait_key || '').match(/([0-9]{9})/u)
+    if (legacyArt && personByArt.has(legacyArt[1])) return personByArt.get(legacyArt[1])
     // 剧情里的 character_id 是九位 art id,roster 可能只有七位主数据行。
     const artBase = /^[0-9]{9}$/u.test(id) ? rosterOwnerId(id, rosterById) : id
     if (personByArt.has(artBase)) return personByArt.get(artBase)
@@ -224,7 +228,6 @@ export function buildArchive(catalog) {
   // 角色目录：新代际带 `roster`（主数据全部角色），旧代际退回 `characters`。
   // roster 里的角色可能有皮肤、语音而没有个人剧情；剧情角色若不在 roster 里
   // （旧目录或数据缺口）追加在后面，不能让它的章节从角色视图消失。
-  const legacyById = new Map(catalog.characters.map((character) => [character.id, character]))
   const rosterIds = new Set(roster.map((item) => item.id))
   const characterBase = roster.length > 0
     ? roster.filter((item) => ownerForId(item.id) === item.id).map((item) => {
@@ -238,8 +241,13 @@ export function buildArchive(catalog) {
       const portraitKey = legacyById.get(item.id)?.portrait_key
         || legacyMembers.find((character) => character.portrait_key)?.portrait_key
         || ''
+      // 身份优先用七位角色 id：九位只是立绘/单位 art id，资源仍由 roster 家族持有。
+      const displayId = [item, ...orderedMembers, ...legacyMembers]
+        .map((member) => String(member.id))
+        .find((id) => /^[0-9]{7}$/u.test(id)) ?? item.id
       return {
-        id: item.id,
+        id: displayId,
+        ownerKey: item.id,
         name,
         portrait_key: portraitKey,
         roster: mergeRosterFamily(members, { ...item, name }),
@@ -255,7 +263,7 @@ export function buildArchive(catalog) {
   }
 
   const characters = characterBase.map((character) => {
-    const stories = [...(characterStories.get(character.id) ?? [])].sort((left, right) => left.key.localeCompare(right.key))
+    const stories = [...(characterStories.get(character.ownerKey ?? character.id) ?? [])].sort((left, right) => left.key.localeCompare(right.key))
     return {
       ...character,
       stories,

@@ -3672,3 +3672,62 @@ def test_safe_generation_path_rejects_escaping_paths(tmp_path):
     assert _safe_generation_path(root, "/etc/passwd") is None
     assert _safe_generation_path(root, "assets\\a.png") is None
     assert _safe_generation_path(root, 42) is None
+
+
+def test_find_material_key_prefers_g_variant_on_ambiguity(tmp_path):
+    """同一素材的 G/X 两个变体同时命中时优先常规 G 变体。"""
+    from games.dotabyss.module import _find_material_key
+
+    (tmp_path / "layer.png").write_bytes(b"png")
+
+    def art(key):
+        return IndexEntry(
+            key=key,
+            kind="charastand",
+            group="CharaStand111501000",
+            tags=[],
+            files=[LibraryFile("layer.png", "texture", 3, "0" * 64)],
+            source_bundles=[],
+            depends_on=[],
+            complete=True,
+            ext={},
+        )
+
+    entries = [
+        art("Assets/Project/LazyAssets/R18-Only/CharaStand/Novel/Prefabs/G/CharaStand111501000G.prefab"),
+        art("Assets/Project/LazyAssets/R18-Only/CharaStand/Novel/Prefabs/X/CharaStand111501000X.prefab"),
+    ]
+    assert _find_material_key(entries, tmp_path, "111501000", {"charastand"}) == entries[0].key
+
+
+def test_merge_duplicate_characters_prefers_referenced_and_usable():
+    """同名角色只留一行：优先剧情引用，其次立绘可用。"""
+    from games.dotabyss.module import _merge_duplicate_characters
+
+    characters = {
+        "1300067": {"id": "1300067", "name": "チィ", "portrait_key": "a/prefab"},
+        "111501000": {
+            "id": "111501000", "name": "チィ",
+            "portrait_key": "missing/character/111501000/portrait",
+        },
+        "999": {"id": "999", "name": "唯一", "portrait_key": "missing/x"},
+    }
+    assert set(_merge_duplicate_characters(characters, {"1300067"})) == {"1300067", "999"}
+    assert set(_merge_duplicate_characters(characters, set())) == {"1300067", "999"}
+
+
+def test_dedupe_catalog_characters_after_merge():
+    """合并旧代际后同名角色仍只留一行。"""
+    from games.dotabyss.module import _dedupe_catalog_characters
+
+    doc = {
+        "characters": [
+            {"id": "1300067", "name": "チィ", "portrait_key": "a/prefab"},
+            {"id": "111501000", "name": "チィ", "portrait_key": "missing/x"},
+        ],
+        "stories": [{"key": "x", "character_id": "1300067"}],
+    }
+    payload = json.dumps(doc, ensure_ascii=False).encode("utf-8")
+    out = _dedupe_catalog_characters({"catalog.json": payload})
+    rows = json.loads(out["catalog.json"].decode("utf-8"))["characters"]
+    assert [row["id"] for row in rows] == ["1300067"]

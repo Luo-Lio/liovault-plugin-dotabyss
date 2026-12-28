@@ -1354,6 +1354,17 @@ class DotabyssModule:
             part, parts = story_parts[unit_key]
             metadata = parent if unit_key == parent.key else replace(parent, key=unit_key)
             character_id = metadata.character_id
+            art_id = metadata.art_id
+            if character_id is not None and master is not None:
+                # 剧情脚本用立绘 id 当角色 id 时归一到主数据角色，避免同一角色
+                # 在目录里出现两行。
+                lookup = getattr(master, "character_for_art", None)
+                canonical = lookup(str(character_id)) if callable(lookup) else None
+                if canonical is not None:
+                    character_id = canonical
+                    art_for = getattr(master, "art_for_character", None)
+                    if callable(art_for):
+                        art_id = art_for(canonical) or art_id
             character_doc: dict[str, str] | None = None
             story_character_id = ""
             blockers: list[str] = []
@@ -1363,21 +1374,21 @@ class DotabyssModule:
                 story_character_id = str(character_id)
                 display_name = (
                     metadata.character_name.strip()
-                    or _roster_display_name(roster, metadata.art_id)
+                    or _roster_display_name(roster, art_id)
                     or f"角色 {character_id}"
                 )
                 portrait_key = _find_material_key(
-                    index_entries, root, metadata.art_id, {"charastand"}, material_catalog
+                    index_entries, root, art_id, {"charastand"}, material_catalog
                 )
                 if portrait_key is None:
                     # 新角色通常先下图标；没有立绘时用图标当剧情列表头像。
                     portrait_key = _find_material_key(
-                        index_entries, root, metadata.art_id, {"icon"}, material_catalog
+                        index_entries, root, art_id, {"icon"}, material_catalog
                     )
                 spine_only = False
                 if portrait_key is None:
                     spine_key, _spine_files = _usable_spine_material(
-                        index_entries, root, metadata.art_id, material_catalog,
+                        index_entries, root, art_id, material_catalog,
                         entries_by_key,
                     )
                     spine_only = spine_key is not None
@@ -1385,7 +1396,7 @@ class DotabyssModule:
                     portrait_key = f"missing/character/{character_id}/portrait"
                     if not spine_only:
                         blockers.append(
-                            f"缺少角色立绘素材:{metadata.art_id or character_id}"
+                            f"缺少角色立绘素材:{art_id or character_id}"
                         )
                 characters[story_character_id] = {
                     "id": story_character_id,
@@ -1431,6 +1442,10 @@ class DotabyssModule:
 
         roster = _apply_story_roster_names(roster, programs)
         _apply_voice_document_names(voice_payloads, roster)
+        characters = _merge_duplicate_characters(
+            characters,
+            {str(row["character_id"]) for row in stories if row.get("character_id")},
+        )
         catalog_doc = {
             "schema": identity["schema"],
             "game": identity["game"],
@@ -1466,7 +1481,7 @@ class DotabyssModule:
             # 上一代可能来自旧版 seed：目录写着语音条数，音频却没随包发布。
             # 合并后按本代实际落盘文件复核，避免把未下载继续显示成已下载。
             payloads = _prune_unbacked_voice(payloads, root)
-        return payloads
+        return _dedupe_catalog_characters(payloads)
 
     def build_derived_for_delete(
         self, index: Any, generation_root: Path
@@ -6367,6 +6382,80 @@ def _material_catalog(entries: list[Any]) -> dict[str, list[tuple[str, str, str,
     return catalog
 
 
+def _dedupe_catalog_characters(payloads: dict[str, bytes]) -> dict[str, bytes]:
+    """目录里同名角色只留一行；合并旧代际后仍可能带回重复行。
+
+    Args:
+        payloads: 派生相对路径到字节。
+
+    Returns:
+        dict[str, bytes]: 去重后的派生映射；没有重复时原样返回。
+
+    复杂度:
+        时间 O(目录大小)，空间 O(目录大小)。
+    """
+    raw = payloads.get("catalog.json")
+    if raw is None:
+        return payloads
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return payloads
+    rows = doc.get("characters") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        return payloads
+    characters = {
+        str(row.get("id")): row
+        for row in rows
+        if isinstance(row, Mapping) and row.get("id") is not None
+    }
+    referenced = {
+        str(row.get("character_id"))
+        for row in doc.get("stories") or []
+        if isinstance(row, Mapping) and row.get("character_id")
+    }
+    merged = _merge_duplicate_characters(characters, referenced)
+    if len(merged) == len(characters):
+        return payloads
+    doc["characters"] = [merged[key] for key in sorted(merged)]
+    return {**payloads, "catalog.json": _json_bytes(doc)}
+
+
+def _merge_duplicate_characters(
+    characters: dict[str, dict[str, str]], referenced: set[str],
+) -> dict[str, dict[str, str]]:
+    """同名角色只留一行，优先剧情引用的、其次立绘可用的。
+
+    Args:
+        characters: 角色 id 到目录行。
+        referenced: 剧情里引用过的角色 id。
+
+    Returns:
+        dict: 合并后的角色目录；没有同名重复时原样返回。
+
+    复杂度:
+        时间 O(角色数)，空间 O(角色数)。
+    """
+    groups: dict[str, list[str]] = {}
+    for key, row in characters.items():
+        groups.setdefault(str(row.get("name") or ""), []).append(key)
+    if all(len(keys) == 1 for keys in groups.values()):
+        return characters
+
+    def rank(key: str) -> tuple[bool, bool]:
+        row = characters[key]
+        return (
+            key in referenced,
+            not str(row.get("portrait_key") or "").startswith("missing/"),
+        )
+
+    merged: dict[str, dict[str, str]] = {}
+    for keys in groups.values():
+        best = max(keys, key=rank) if len(keys) > 1 else keys[0]
+        merged[best] = characters[best]
+    return merged
+
+
 def _find_material_key(
     entries: list[Any],
     root: Path,
@@ -6401,6 +6490,16 @@ def _find_material_key(
     exact = [entry for entry in exact if _usable_material(entry, root, IMAGE_ROLES)]
     fuzzy = [entry for entry in fuzzy if _usable_material(entry, root, IMAGE_ROLES)]
     matches = exact or fuzzy
+    if len(matches) > 1 and not exact:
+        # 同一素材常有 G/X 两个立绘变体，模糊匹配会同时命中：
+        # 常规 G 变体只有一个时优先它，否则两个候选互相抵消，
+        # 角色被当成没有立绘。
+        preferred = [
+            entry for entry in matches
+            if PurePosixPath(str(_value(entry, "key", ""))).stem.endswith("G")
+        ]
+        if len(preferred) == 1:
+            matches = preferred
     if len(matches) != 1:
         return None
     return str(_value(matches[0], "key", ""))

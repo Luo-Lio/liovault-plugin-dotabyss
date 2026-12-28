@@ -216,7 +216,7 @@ test('角色:主数据七位 id 行被官方九位家族吸收,不再重复成�
   })
 
   assert.equal(archive.stats.characters, 1)
-  assert.deepEqual(archive.characters.map((character) => character.id), ['111801000'])
+  assert.deepEqual(archive.characters.map((character) => character.id), ['1300065'])
   const flare = archive.characters[0]
   assert.equal(flare.name, 'フレア')
   assert.deepEqual(flare.stories.map((item) => item.key), ['hmn_11180100001', 'hmr_11180100112'])
@@ -263,7 +263,7 @@ test('角色:七位主数据行没有 skins 时也按 art_id 认领九位剧情,
     ],
   })
   assert.equal(withOfficial.stats.characters, 1)
-  assert.equal(withOfficial.characters[0].id, '111801000')
+  assert.equal(withOfficial.characters[0].id, '1300065')
   assert.equal(withOfficial.characters[0].stories.length, 2)
 })
 
@@ -313,4 +313,21 @@ test('边界:不符合剧情键形状的剧情不会进入分组', () => {
   assert.equal(archive.main.length, 0)
   assert.equal(archive.side.length, 0)
   assert.deepEqual(archive.unassigned.map((item) => item.key), ['mas_abc', 'evs_'])
+})
+
+
+test('角色:遗留七位行的立绘指向 roster art 时并入该角色', () => {
+  const archive = buildArchive({
+    characters: [
+      { id: '1300067', name: 'チィ', portrait_key: 'Assets/x/CharaStand111501000G.prefab' },
+    ],
+    roster: [{
+      id: '111501000', name: 'チィ', art_id: '111501000',
+      skins: [], live2d: [], voiceGroups: [], voice: null,
+    }],
+    stories: [],
+  })
+  assert.equal(archive.stats.characters, 1)
+  assert.equal(archive.characters[0].id, '1300067')
+  assert.equal(archive.characters[0].portrait_key, 'Assets/x/CharaStand111501000G.prefab')
 })
