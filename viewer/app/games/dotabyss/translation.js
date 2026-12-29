@@ -1,5 +1,6 @@
 const TRANSLATION_CDN = 'https://cdn.jsdelivr.net/gh/liuyuns2/Dot-abyess-Lienchu-version@main/dotabyss-translation-client-version-s88037zz'
-const CATEGORIES = new Set(['names', 'static', 'novels'])
+const CATEGORIES = new Set(['names', 'static', 'novels', 'novelPackages'])
+const NOVEL_PREFIXES = new Set(['evs', 'hmn', 'hmr', 'men', 'mas'])
 const TITLE_FIELDS = Object.freeze([
   ['m_novel_mains', 'title'],
   ['m_novel_events', 'title'],
@@ -23,6 +24,12 @@ export function sourceUrl(category, id) {
       throw new TypeError('A valid novel id is required')
     }
     return `${TRANSLATION_CDN}/novels/${encodeURIComponent(id)}/zh_Hant.json`
+  }
+  if (category === 'novelPackages') {
+    if (typeof id !== 'string' || !NOVEL_PREFIXES.has(id)) {
+      throw new TypeError('A valid novel prefix is required')
+    }
+    return `${TRANSLATION_CDN}/novels_${id}_all/zh_Hant.json`
   }
   return `${TRANSLATION_CDN}/${category}/zh_Hant.json`
 }
@@ -192,7 +199,7 @@ export function createAbyssTranslationLoader(fetchImpl) {
     const endpoint = `/api/translations/fetch?${query.toString()}`
     const promise = (async () => {
       let lastError
-      const maxAttempts = category === 'novels' ? 1 : 2
+      const maxAttempts = category === 'novels' || category === 'novelPackages' ? 1 : 2
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         try {
           const response = await request(endpoint, {
@@ -303,7 +310,24 @@ export function createNovelTranslationStore(loader) {
     const key = keyOf(storyKey, variant)
     if (dictionaries.has(key)) return dictionaries.get(key)
 
+    const prefixes = [...new Set(ids.map((id) => id.slice(0, 3)).filter((prefix) => NOVEL_PREFIXES.has(prefix)))]
+    const packages = new Map()
+    await Promise.all(prefixes.map(async (prefix) => {
+      try {
+        const document = await loader.load('novelPackages', { id: prefix, variant })
+        if (document && typeof document === 'object' && !Array.isArray(document)) packages.set(prefix, document)
+      } catch {
+        // 分包取不到时下面逐条回退单文件，不影响已有单独词表。
+      }
+    }))
     const results = await Promise.all(ids.map(async (id) => {
+      const packageDocument = packages.get(id.slice(0, 3))
+      const packaged = packageDocument && Object.prototype.hasOwnProperty.call(packageDocument, id)
+        ? packageDocument[id]
+        : null
+      if (packaged && typeof packaged === 'object' && !Array.isArray(packaged)) {
+        return { id, dictionary: packaged }
+      }
       try {
         const dictionary = await loader.load('novels', { id, variant })
         return { id, dictionary }

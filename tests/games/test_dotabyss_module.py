@@ -3705,7 +3705,10 @@ def test_merge_duplicate_characters_prefers_referenced_and_usable():
     from games.dotabyss.module import _merge_duplicate_characters
 
     characters = {
-        "1300067": {"id": "1300067", "name": "チィ", "portrait_key": "a/prefab"},
+        "1300067": {
+            "id": "1300067", "name": "チィ",
+            "portrait_key": "Assets/Project/LazyAssets/R18-Only/CharaStand/Novel/Prefabs/G/CharaStand111501000G.prefab",
+        },
         "111501000": {
             "id": "111501000", "name": "チィ",
             "portrait_key": "missing/character/111501000/portrait",
@@ -3716,13 +3719,35 @@ def test_merge_duplicate_characters_prefers_referenced_and_usable():
     assert set(_merge_duplicate_characters(characters, set())) == {"1300067", "999"}
 
 
+def test_merge_duplicate_characters_keeps_different_art_families():
+    """同名但立绘家族不同的角色不合并，剧情不能改挂。"""
+    from games.dotabyss.module import _merge_duplicate_characters
+
+    characters = {
+        "1200002": {
+            "id": "1200002", "name": "ベリサ",
+            "portrait_key": "Assets/Project/LazyAssets/R18-Only/CharaStand/Novel/Prefabs/G/CharaStand100201000G.prefab",
+        },
+        "115301000": {
+            "id": "115301000", "name": "ベリサ",
+            "portrait_key": "missing/character/115301000/portrait",
+        },
+    }
+    assert set(_merge_duplicate_characters(characters, {"115301000"})) == {
+        "1200002", "115301000",
+    }
+
+
 def test_dedupe_catalog_characters_after_merge():
     """合并旧代际后同名角色仍只留一行。"""
     from games.dotabyss.module import _dedupe_catalog_characters
 
     doc = {
         "characters": [
-            {"id": "1300067", "name": "チィ", "portrait_key": "a/prefab"},
+            {
+                "id": "1300067", "name": "チィ",
+                "portrait_key": "Assets/Project/LazyAssets/R18-Only/CharaStand/Novel/Prefabs/G/CharaStand111501000G.prefab",
+            },
             {"id": "111501000", "name": "チィ", "portrait_key": "missing/x"},
         ],
         "stories": [{"key": "x", "character_id": "1300067"}],
@@ -3731,3 +3756,86 @@ def test_dedupe_catalog_characters_after_merge():
     out = _dedupe_catalog_characters({"catalog.json": payload})
     rows = json.loads(out["catalog.json"].decode("utf-8"))["characters"]
     assert [row["id"] for row in rows] == ["1300067"]
+
+
+def test_attach_orphan_character_stories_uses_owner_family():
+    """缺 charaload 的角色剧情按 key 前九位挂回已有同族角色。"""
+    from games.dotabyss.module import _attach_orphan_character_stories
+
+    characters = {"106601000": {"id": "106601000", "name": "ヒマリ", "portrait_key": "p"}}
+    stories = [
+        {"key": "hmn_10660100201", "character_id": ""},
+        {"key": "hmn_10660100202", "character_id": "106601000"},
+        {"key": "mas_1001000101", "character_id": ""},
+    ]
+    _attach_orphan_character_stories(stories, characters)
+    assert [row["character_id"] for row in stories] == ["106601000", "106601000", ""]
+
+
+def test_dedupe_catalog_characters_keeps_different_art_families():
+    """同名但立绘家族不同的角色去重时不合并，剧情引用保持原 id。"""
+    from games.dotabyss.module import _dedupe_catalog_characters
+
+    doc = {
+        "characters": [
+            {
+                "id": "1200002", "name": "ベリサ",
+                "portrait_key": "Assets/Project/LazyAssets/R18-Only/CharaStand/Novel/Prefabs/G/CharaStand100201000G.prefab",
+            },
+            {
+                "id": "115301000", "name": "ベリサ",
+                "portrait_key": "missing/character/115301000/portrait",
+            },
+        ],
+        "stories": [{"key": "hmn_11530100001", "character_id": "115301000"}],
+    }
+    payload = json.dumps(doc, ensure_ascii=False).encode("utf-8")
+    out = _dedupe_catalog_characters({"catalog.json": payload})
+    document = json.loads(out["catalog.json"].decode("utf-8"))
+    assert [row["id"] for row in document["characters"]] == ["1200002", "115301000"]
+    assert [row["character_id"] for row in document["stories"]] == ["115301000"]
+
+
+def test_apply_story_character_names_prefers_more_specific_name():
+    """日常脚本的基础名不覆盖角色剧情给出的完整衣装名。"""
+    from games.dotabyss.module import _apply_story_character_names
+
+    characters = {
+        "115301000": {"id": "115301000", "name": "ベリサ", "portrait_key": "missing"},
+        "1200002": {"id": "1200002", "name": "ベリサ", "portrait_key": "a/100201000G"},
+        "116501001": {"id": "116501001", "name": "角色 116501001", "portrait_key": "missing"},
+    }
+    _apply_story_character_names(
+        characters, {"115301000": "【アビスルート】ベリサ", "100201000": "ベリサ"}
+    )
+    assert characters["115301000"]["name"] == "【アビスルート】ベリサ"
+    assert characters["1200002"]["name"] == "ベリサ"
+    assert characters["116501001"]["name"] == "角色 116501001"
+
+
+def test_dedupe_catalog_characters_remaps_story_references():
+    """同名角色被合并后，剧情里的旧 id 要改指向保留角色。"""
+    from games.dotabyss.module import _dedupe_catalog_characters
+
+    doc = {
+        "characters": [
+            {"id": "100901000", "name": "レヴィエーヌ", "portrait_key": "a/prefab"},
+            {
+                "id": "100901001",
+                "name": "レヴィエーヌ",
+                "portrait_key": "missing/character/100901001/portrait",
+            },
+        ],
+        "stories": [
+            {"key": "s1", "character_id": "100901001"},
+            {"key": "s2", "character_id": "100901000"},
+        ],
+    }
+    payload = json.dumps(doc, ensure_ascii=False).encode("utf-8")
+    out = _dedupe_catalog_characters({"catalog.json": payload})
+    document = json.loads(out["catalog.json"].decode("utf-8"))
+    assert [row["id"] for row in document["characters"]] == ["100901000"]
+    assert [row["character_id"] for row in document["stories"]] == [
+        "100901000",
+        "100901000",
+    ]

@@ -1440,12 +1440,16 @@ class DotabyssModule:
                 row["catalog"] = True
             stories.append(row)
 
+        _apply_story_character_names(characters, _story_roster_name_candidates(programs))
+        _attach_orphan_character_stories(stories, characters)
         roster = _apply_story_roster_names(roster, programs)
         _apply_voice_document_names(voice_payloads, roster)
-        characters = _merge_duplicate_characters(
-            characters,
-            {str(row["character_id"]) for row in stories if row.get("character_id")},
-        )
+        referenced_characters = {
+            str(row["character_id"]) for row in stories if row.get("character_id")
+        }
+        aliases = _character_merge_aliases(characters, referenced_characters)
+        characters = _merge_duplicate_characters(characters, referenced_characters)
+        _remap_story_characters(stories, aliases)
         catalog_doc = {
             "schema": identity["schema"],
             "game": identity["game"],
@@ -6414,11 +6418,149 @@ def _dedupe_catalog_characters(payloads: dict[str, bytes]) -> dict[str, bytes]:
         for row in doc.get("stories") or []
         if isinstance(row, Mapping) and row.get("character_id")
     }
-    merged = _merge_duplicate_characters(characters, referenced)
-    if len(merged) == len(characters):
+    aliases = _character_merge_aliases(characters, referenced)
+    if not aliases:
         return payloads
+    merged = _merge_duplicate_characters(characters, referenced)
     doc["characters"] = [merged[key] for key in sorted(merged)]
+    _remap_story_characters(doc.get("stories") or [], aliases)
     return {**payloads, "catalog.json": _json_bytes(doc)}
+
+
+def _attach_orphan_character_stories(
+    stories: list[dict[str, Any]], characters: dict[str, dict[str, str]],
+) -> None:
+    """把角色剧情里缺归属的条目按 key 前九位挂回已声明的同族角色。
+
+    官方脚本有时只有章节标题、没有 ``charaload``，元数据解析不出角色名，
+    但 ``hmr``/``hmn``/``men`` 的 key 前九位仍是角色 art id。这里仅在已有
+    同 id 或同家族基 id 的角色行时补归属，避免凭空造出缺立绘的角色。
+
+    Args:
+        stories: 目录剧情行（原地修改）。
+        characters: 已收集的角色 id 到目录行。
+
+    复杂度:
+        时间 O(剧情数)，空间 O(1)。
+    """
+    for row in stories:
+        if not isinstance(row, dict) or row.get("character_id"):
+            continue
+        key = str(row.get("key") or "")
+        matched = _SCRIPT_OWNER_RE.fullmatch(key)
+        if matched is None:
+            continue
+        owner_art = matched.group(1)
+        candidate = owner_art if owner_art in characters else None
+        if candidate is None and len(owner_art) == 9 and not owner_art.endswith("000"):
+            base = owner_art[:-3] + "000"
+            if base in characters:
+                candidate = base
+        if candidate is not None:
+            row["character_id"] = candidate
+
+
+def _character_art_family(row: Mapping[str, Any]) -> str:
+    """返回角色行所属的立绘家族，无法判断时为空串。
+
+    九位 art id 的立绘家族按前六位归并到基础号（末三位 000）；七位主数据
+    角色行从立绘键取 art id。不同家族即使同名也是两套衣装角色，不能互相
+    合并，否则剧情会被改挂到另一个角色名下。
+    """
+    for value in (row.get("id"), row.get("portrait_key")):
+        matched = re.search(r"(?<!\d)([0-9]{9})(?!\d)", str(value or ""))
+        if matched is not None:
+            return matched.group(1)[:6] + "000"
+    return ""
+
+
+def _apply_story_character_names(
+    characters: dict[str, dict[str, str]], names: Mapping[str, str],
+) -> None:
+    """用剧情里频次胜出的角色名修正被日常脚本写短的显示名。
+
+    同一衣装角色的不同脚本可能给出不同名字：角色剧情写完整名，日常脚本只写
+    基础名。逐个剧情覆盖角色行会让后者盖掉前者；这里只在胜出名比当前名更
+    具体（当前名为空、占位或以胜出名为后缀）时替换。
+    """
+    for row in characters.values():
+        current = str(row.get("name") or "").strip()
+        art = _art_digits(str(row.get("id") or "")) or _art_digits(
+            str(row.get("portrait_key") or "")
+        )
+        winner = names.get(art)
+        if not winner or not winner.strip():
+            continue
+        if not current or current.startswith("角色 ") or (
+            winner != current and winner.endswith(current)
+        ):
+            row["name"] = winner
+
+
+def _character_merge_aliases(
+    characters: dict[str, dict[str, str]], referenced: set[str],
+) -> dict[str, str]:
+    """返回同名角色合并时被移除 id 到保留 id 的映射。
+
+    同名只按同一立绘家族合并；不同家族的同名角色（例如衣装角色与基础角色
+    共用基础名）保持两行，剧情引用也不改写。
+
+    Args:
+        characters: 角色 id 到目录行。
+        referenced: 剧情里引用过的角色 id。
+
+    Returns:
+        dict: 被合并掉的 id 到保留 id 的映射；没有重复时为空。
+
+    复杂度:
+        时间 O(角色数)，空间 O(角色数)。
+    """
+    groups: dict[tuple[str, str], list[str]] = {}
+    for key, row in characters.items():
+        family = _character_art_family(row)
+        groups.setdefault((str(row.get("name") or ""), family), []).append(key)
+    if all(len(keys) == 1 for keys in groups.values()):
+        return {}
+
+    def rank(key: str) -> tuple[bool, bool]:
+        row = characters[key]
+        return (
+            key in referenced,
+            not str(row.get("portrait_key") or "").startswith("missing/"),
+        )
+
+    aliases: dict[str, str] = {}
+    for keys in groups.values():
+        if len(keys) <= 1:
+            continue
+        best = max(keys, key=rank)
+        for key in keys:
+            if key != best:
+                aliases[key] = best
+    return aliases
+
+
+def _remap_story_characters(
+    stories: list[dict[str, Any]], aliases: dict[str, str],
+) -> None:
+    """把剧情里指向已合并角色的 id 改到保留的同名角色。
+
+    Args:
+        stories: 目录剧情行（原地修改）。
+        aliases: 被合并 id 到保留 id 的映射。
+
+    复杂度:
+        时间 O(剧情数)，空间 O(1)。
+    """
+    if not aliases:
+        return
+    for row in stories:
+        if not isinstance(row, dict):
+            continue
+        character_id = str(row.get("character_id") or "")
+        target = aliases.get(character_id)
+        if target is not None:
+            row["character_id"] = target
 
 
 def _merge_duplicate_characters(
@@ -6436,24 +6578,10 @@ def _merge_duplicate_characters(
     复杂度:
         时间 O(角色数)，空间 O(角色数)。
     """
-    groups: dict[str, list[str]] = {}
-    for key, row in characters.items():
-        groups.setdefault(str(row.get("name") or ""), []).append(key)
-    if all(len(keys) == 1 for keys in groups.values()):
+    aliases = _character_merge_aliases(characters, referenced)
+    if not aliases:
         return characters
-
-    def rank(key: str) -> tuple[bool, bool]:
-        row = characters[key]
-        return (
-            key in referenced,
-            not str(row.get("portrait_key") or "").startswith("missing/"),
-        )
-
-    merged: dict[str, dict[str, str]] = {}
-    for keys in groups.values():
-        best = max(keys, key=rank) if len(keys) > 1 else keys[0]
-        merged[best] = characters[best]
-    return merged
+    return {key: row for key, row in characters.items() if key not in aliases}
 
 
 def _find_material_key(

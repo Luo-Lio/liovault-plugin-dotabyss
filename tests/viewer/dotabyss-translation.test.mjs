@@ -77,8 +77,10 @@ test('词表来源固定到指定 CDN，并校验剧本 id', () => {
   assert.equal(sourceUrl('names'), `${CDN}/names/zh_Hant.json`)
   assert.equal(sourceUrl('static'), `${CDN}/static/zh_Hant.json`)
   assert.equal(sourceUrl('novels', 'hmn_1001000101'), `${CDN}/novels/hmn_1001000101/zh_Hant.json`)
+  assert.equal(sourceUrl('novelPackages', 'hmr'), `${CDN}/novels_hmr_all/zh_Hant.json`)
   assert.throws(() => sourceUrl('external'), TypeError)
   assert.throws(() => sourceUrl('novels', '../names'), TypeError)
+  assert.throws(() => sourceUrl('novelPackages', 'hmx'), TypeError)
 })
 
 test('酒馆中段 key 展开为三段,首段末段与其它系列保持单集', () => {
@@ -126,6 +128,11 @@ test('逐剧本词表按剧情 key 和语言隔离，并缓存成功结果', asy
     const request = new URL(url, 'https://liovault.example')
     const source = request.searchParams.get('url')
     const variant = request.searchParams.get('variant')
+    const prefix = source.match(/\/novels_([a-z]+)_all\//u)?.[1]
+    if (prefix) {
+      const storyKey = prefix === 'men' ? 'men_10360100001' : 'evs_10200010101'
+      return { ok: true, json: async () => ({ [storyKey]: { '原句': `${variant}:${source}` } }) }
+    }
     return { ok: true, json: async () => ({ '原句': `${variant}:${source}` }) }
   })
   const store = createNovelTranslationStore(loader)
@@ -135,19 +142,47 @@ test('逐剧本词表按剧情 key 和语言隔离，并缓存成功结果', asy
   const otherVariant = await store.load('men_10360100001', 'hant')
 
   assert.equal(calls.length, 3)
-  for (const [index, storyKey, variant] of [
-    [0, 'men_10360100001', 'hans'],
-    [1, 'evs_10200010101', 'hans'],
-    [2, 'men_10360100001', 'hant'],
+  for (const [index, prefix, variant] of [
+    [0, 'men', 'hans'],
+    [1, 'evs', 'hans'],
+    [2, 'men', 'hant'],
   ]) {
     const request = new URL(calls[index], 'https://liovault.example')
-    assert.equal(request.searchParams.get('url'), `${CDN}/novels/${storyKey}/zh_Hant.json`)
+    assert.equal(request.searchParams.get('url'), `${CDN}/novels_${prefix}_all/zh_Hant.json`)
     assert.equal(request.searchParams.get('variant'), variant)
   }
   assert.notDeepEqual(first, nextStory)
   assert.notDeepEqual(first, otherVariant)
   assert.equal(store.get('men_10360100001', 'hans')['原句'], first['原句'])
   assert.equal(store.get('men_10360100001', 'hant')['原句'], otherVariant['原句'])
+})
+
+test('分包缺条目时回退单文件，分包缺件不阻断整段翻译', async () => {
+  const requested = []
+  const loader = createAbyssTranslationLoader(async (url) => {
+    const request = new URL(url, 'https://liovault.example')
+    const source = request.searchParams.get('url')
+    requested.push(source)
+    if (source.includes('/novels_hmr_all/')) {
+      return { ok: true, json: async () => ({ hmr_10010100011: { '已在分包': '分包译文' } }) }
+    }
+    return { ok: true, json: async () => ({ '单文件原句': '单文件译文' }) }
+  })
+  const store = createNovelTranslationStore(loader)
+  const dictionary = await store.load('hmr_10010100011', 'hans')
+  assert.deepEqual(dictionary, { '已在分包': '分包译文' })
+  assert.deepEqual(requested, [`${CDN}/novels_hmr_all/zh_Hant.json`])
+
+  const fallbackLoader = createAbyssTranslationLoader(async (url) => {
+    const request = new URL(url, 'https://liovault.example')
+    const source = request.searchParams.get('url')
+    if (source.includes('/novels_hmr_all/')) {
+      return { ok: true, json: async () => ({ hmr_10010100009: { '别的剧情': '别的译文' } }) }
+    }
+    return { ok: true, json: async () => ({ '单文件原句': '单文件译文' }) }
+  })
+  const fallbackStore = createNovelTranslationStore(fallbackLoader)
+  assert.deepEqual(await fallbackStore.load('hmr_10010100011', 'hant'), { '单文件原句': '单文件译文' })
 })
 
 test('酒馆三段词表合并时中段优先,兄弟段只补缺失键', async () => {
@@ -157,18 +192,19 @@ test('酒馆三段词表合并时中段优先,兄弟段只补缺失键', async (
     hmr_10480100022: { '重复原句': '中段译文', '中段原句': '中段内容', '空译文原句': '' },
     hmr_10480100023: { '重复原句': '末段译文', '末段原句': '末段补充', '空译文原句': '末段译文' },
   }
+  const storyKey = 'hmr_10480100022'
   const store = createNovelTranslationStore({
     load: async (category, options) => {
       calls.push({ category, ...options })
+      if (category === 'novelPackages') {
+        return Object.fromEntries(novelIdsForStory(storyKey).map((id) => [id, documents[id]]))
+      }
       return documents[options.id]
     },
   })
-  const storyKey = 'hmr_10480100022'
   const dictionary = await store.load({ key: storyKey, series: 'tavern' }, 'hans')
 
-  assert.equal(calls.length, 3)
-  assert.deepEqual(calls.map(({ id }) => id), novelIdsForStory(storyKey))
-  assert.ok(calls.every(({ category }) => category === 'novels'))
+  assert.deepEqual(calls, [{ category: 'novelPackages', id: 'hmr', variant: 'hans' }])
   assert.equal(dictionary['重复原句'], '中段译文')
   assert.equal(dictionary['首段原句'], '首段补充')
   assert.equal(dictionary['中段原句'], '中段内容')
@@ -180,7 +216,7 @@ test('酒馆三段词表合并时中段优先,兄弟段只补缺失键', async (
     titleDictionary: { '空译文原句': '静态标题译文' },
   }), '静态标题译文')
   assert.strictEqual(await store.load(storyKey, 'hans'), dictionary)
-  assert.equal(calls.length, 3)
+  assert.equal(calls.length, 1)
   assert.equal(translatedStoryText('首段原句', { enabled: true, novelDictionary: dictionary }), '首段补充')
   assert.equal(translatedStoryText('首段原句', { enabled: false, novelDictionary: dictionary }), '首段原句')
 })
@@ -190,6 +226,15 @@ test('酒馆单段词表 404 不阻断其它段,全部失败时回退原文', as
   const loader = createAbyssTranslationLoader(async (url) => {
     const request = new URL(url, 'https://liovault.example')
     const source = request.searchParams.get('url')
+    if (source.includes('/novels_hmr_all/')) {
+      return {
+        ok: true,
+        json: async () => ({
+          hmr_10480100022: { '中段原句': '中段译文' },
+          hmr_10480100023: { '末段原句': '末段译文' },
+        }),
+      }
+    }
     const id = source.match(/\/novels\/([^/]+)\/zh_Hant\.json$/u)?.[1]
     if (id === missingId) return { ok: false, status: 404 }
     const dictionary = id.endsWith('22')
@@ -210,7 +255,7 @@ test('酒馆单段词表 404 不阻断其它段,全部失败时回退原文', as
   })
   const failedStore = createNovelTranslationStore(failedLoader)
   const failedDictionary = await failedStore.load('hmr_10480100022', 'hans')
-  assert.equal(failures, 3)
+  assert.equal(failures, 4)
   assert.equal(failedDictionary, null)
   assert.equal(translatedStoryText('未命中原句', { enabled: true, novelDictionary: failedDictionary }), '未命中原句')
 })
@@ -219,7 +264,7 @@ test('novels 的 404 与网络失败都不重试、不缓存失败，缺词和�
   let notFoundCalls = 0
   const notFoundLoader = createAbyssTranslationLoader(async () => {
     notFoundCalls += 1
-    return notFoundCalls === 1
+    return notFoundCalls <= 2
       ? { ok: false, status: 404 }
       : { ok: true, json: async () => ({ '原句': '译句' }) }
   })
@@ -227,19 +272,19 @@ test('novels 的 404 与网络失败都不重试、不缓存失败，缺词和�
   assert.equal(await notFoundStore.load('hmr_10010100011', 'hans'), null)
   assert.equal(notFoundStore.get('hmr_10010100011', 'hans'), null)
   assert.deepEqual(await notFoundStore.load('hmr_10010100011', 'hans'), { '原句': '译句' })
-  assert.equal(notFoundCalls, 2)
+  assert.equal(notFoundCalls, 4)
 
   let networkCalls = 0
   const networkLoader = createAbyssTranslationLoader(async () => {
     networkCalls += 1
-    if (networkCalls === 1) throw new Error('offline')
+    if (networkCalls <= 2) throw new Error('offline')
     return { ok: true, json: async () => ({ '原句': '译句' }) }
   })
   const networkStore = createNovelTranslationStore(networkLoader)
   assert.equal(await networkStore.load('men_10010100012', 'hant'), null)
   assert.equal(networkStore.get('men_10010100012', 'hant'), null)
   assert.deepEqual(await networkStore.load('men_10010100012', 'hant'), { '原句': '译句' })
-  assert.equal(networkCalls, 2)
+  assert.equal(networkCalls, 4)
 
   assert.equal(hasTranslation('空译文', { '空译文': '' }), false)
   assert.equal(translatedStoryText('未命中', { enabled: true, novelDictionary: {} }), '未命中')

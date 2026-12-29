@@ -217,8 +217,9 @@ export class GlyphPainter {
     const text = String(value ?? '')
     element.textContent = text
     if (!font || !text || !(width > 0) || !(height > 0)) return
-    const masks = this.masksFor(font)
-    if (!masks) return
+    const useSystem = this.hasMissingGlyph(text, font)
+    const masks = useSystem ? null : this.masksFor(font)
+    if (!useSystem && !masks) return
     const canvas = element.ownerDocument.createElement('canvas')
     canvas.className = 'dotabyss-glyphs'
     canvas.setAttribute('aria-hidden', 'true')
@@ -226,10 +227,115 @@ export class GlyphPainter {
     canvas.height = Math.max(1, Math.ceil(height))
     const context = canvas.getContext('2d')
     if (!context) return
-    if (!this.draw(context, text, font, style, masks, { width, height })) return
+    const drawn = useSystem
+      ? this.drawSystem(context, text, font, style, { width, height }, this.fontFamily(element))
+      : this.draw(context, text, font, style, masks, { width, height })
+    if (!drawn) return
     // 位图字画好后把文本节点自己的字色收掉，否则浏览器会再叠一层系统字。
     element.classList.add('dotabyss-bitmap-text')
     element.append(canvas)
+  }
+
+  /**
+   * 文本里是否有字体图集覆盖不到的字。
+   *
+   * 原版字体图集只收日文原文；汉化后的中文混进系统字回退会与图集字形
+   * 呈现两种字体。只要缺一个字，整段改走系统字体，保证一段文字字形统一。
+   * @param {string} text - 待绘制文本。
+   * @param {object} font - 字体文档。
+   * @returns {boolean} 是否有缺字。
+   */
+  hasMissingGlyph(text, font) {
+    const glyphs = font?.glyphs
+    if (!glyphs || typeof glyphs !== 'object') return true
+    for (const char of String(text ?? '')) {
+      if (char === '\n' || char === '\r') continue
+      if (!Object.prototype.hasOwnProperty.call(glyphs, String(char.codePointAt(0)))) return true
+    }
+    return false
+  }
+
+  /**
+   * 取承载元素的字体族，与页面外壳的中文字体保持一致。
+   * @param {HTMLElement} element - 承载文字的节点。
+   * @returns {string} CSS font-family 列表。
+   */
+  fontFamily(element) {
+    const view = element?.ownerDocument?.defaultView
+    if (view && typeof view.getComputedStyle === 'function') {
+      try {
+        const family = view.getComputedStyle(element).fontFamily
+        if (family) return family
+      } catch {
+        // 读不到计算样式时退回固定字体栈，不影响绘制。
+      }
+    }
+    return '"Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Yu Gothic UI", "Yu Gothic", "Meiryo", "Hiragino Sans GB", system-ui, sans-serif'
+  }
+
+  /**
+   * 整段用系统字体排版并绘制。
+   *
+   * 字体图集缺字时不能逐字混排：图集字与系统字的字宽、字形都不同。这里按
+   * 系统字体实测宽度重新断行，描边与正文分两遍画，位置与对齐沿用 TMP 样式。
+   * @param {CanvasRenderingContext2D} context - 目标上下文。
+   * @param {string} text - 文本。
+   * @param {object} font - 字体文档（取字号与行高基准）。
+   * @param {object} style - 文字样式。
+   * @param {{width: number, height: number}} box - 可用区域。
+   * @param {string} family - 系统字体族。
+   * @returns {boolean} 是否画上了字。
+   */
+  drawSystem(context, text, font, style, { width, height }, family) {
+    const size = style.size || font.size || 36
+    const lineHeight = style.lineHeight || size * LINE_HEIGHT_RATIO
+    const spacing = style.spacing || 0
+    const fontSpec = `${size}px ${family}`
+    context.font = fontSpec
+    const lines = [{ chars: [], width: 0 }]
+    const clean = String(text).replace(/\r/gu, '')
+    for (const char of clean) {
+      if (char === '\n') {
+        lines.push({ chars: [], width: 0 })
+        continue
+      }
+      const advance = context.measureText(char).width + spacing
+      let line = lines[lines.length - 1]
+      if (line.chars.length && line.width + advance > width) {
+        line = { chars: [], width: 0 }
+        lines.push(line)
+      }
+      line.chars.push({ char, x: line.width })
+      line.width += advance
+    }
+    const layoutHeight = Math.max(size, (lines.length - 1) * lineHeight + size)
+    const top = style.vertical === 512
+      ? (height - layoutHeight) / 2
+      : style.vertical === 1024 ? height - layoutHeight : 0
+    const fontSize = Number(font.size) > 0 ? Number(font.size) : size
+    const ascent = Number.isFinite(Number(font.ascent)) ? Number(font.ascent) * (size / fontSize) : size * 0.8
+    const paintPass = (outline, color) => {
+      context.font = fontSpec
+      context.textBaseline = 'alphabetic'
+      context.textAlign = 'left'
+      context.lineJoin = 'round'
+      context.lineWidth = size * 0.12
+      context.strokeStyle = color
+      context.fillStyle = color
+      for (const [lineIndex, line] of lines.entries()) {
+        const left = style.horizontal === 2
+          ? (width - line.width) / 2
+          : style.horizontal === 4 ? width - line.width : 0
+        const baseline = top + lineIndex * lineHeight + ascent
+        for (const item of line.chars) {
+          if (outline) context.strokeText(item.char, left + item.x, baseline)
+          else context.fillText(item.char, left + item.x, baseline)
+        }
+      }
+    }
+    if (style.outline) paintPass(true, rgba(style.outlineColor ?? DARK_OUTLINE, style.outlineColor?.a ?? 1))
+    paintPass(false, rgba(style.color ?? { r: 1, g: 1, b: 1, a: 1 }, style.color?.a ?? 1))
+    return true
   }
 
   /**

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
-import { layoutText, nativeRects } from '../../viewer/app/games/dotabyss/nativeui.js'
+import { GlyphPainter, layoutText, nativeRects } from '../../viewer/app/games/dotabyss/nativeui.js'
 import { parseCatalog, parseWindow } from '../../viewer/app/games/dotabyss/dotabyss-catalog.js'
 import { clearDotabyssWindowCache, DotabyssPlayer } from '../../viewer/app/games/dotabyss/player.js'
 
@@ -381,4 +381,119 @@ test('点击特效:缺字段为 null,坏层逐层丢弃,全坏也不连累窗口
 
   doc.click = { duration: -1, pixelsPerUnit: 108, layers: [] }
   assert.equal(parseWindow(doc, EXPECTED).click, null)
+})
+
+/** @returns {{doc: object, calls: {fills: Array<Array<number|string>>, strokes: Array<Array<number|string>>}}} 最小画布文档替身。 */
+function glyphDocument() {
+  const calls = { fills: [], strokes: [] }
+  const doc = {
+    defaultView: { getComputedStyle: () => ({ fontFamily: '\"Test Sans\", sans-serif' }) },
+    createElement(tag) {
+      const element = {
+        tagName: tag.toUpperCase(),
+        className: '',
+        width: 0,
+        height: 0,
+        attributes: {},
+        children: [],
+        textContent: '',
+        ownerDocument: doc,
+        classList: {
+          values: new Set(),
+          add(value) { this.values.add(value) },
+          remove(value) { this.values.delete(value) },
+          contains(value) { return this.values.has(value) },
+        },
+        setAttribute(name, value) { this.attributes[name] = value },
+        append(...nodes) { this.children.push(...nodes) },
+        replaceChildren() { this.children = [] },
+        getContext() {
+          if (tag !== 'canvas') return null
+          return glyphContext(element)
+        },
+      }
+      if (tag === 'canvas') element.getContext = () => glyphContext(element)
+      return element
+    },
+  }
+  const contexts = new WeakMap()
+  function glyphContext(canvas) {
+    if (contexts.has(canvas)) return contexts.get(canvas)
+    const context = {
+      canvas,
+      font: '', textBaseline: '', textAlign: '', lineJoin: '', lineWidth: 0,
+      strokeStyle: '', fillStyle: '',
+      measureText: (char) => ({ width: char === '中' ? 20 : 12 }),
+      fillText: (char, x, y) => calls.fills.push([char, x, y]),
+      strokeText: (char, x, y) => calls.strokes.push([char, x, y]),
+      fillRect() {}, drawImage() {},
+    }
+    contexts.set(canvas, context)
+    return context
+  }
+  return { doc, calls }
+}
+
+test('字形判定:图集缺字或缺字形表时整段改走系统字体', () => {
+  const painter = new GlyphPainter(() => '', {})
+  const covered = font({ glyphs: { 65: [0, 0, 20, 20, 0, 20, 25], 10: [0, 0, 1, 1, 0, 1, 1] } })
+
+  assert.equal(painter.hasMissingGlyph('A\n', covered), false)
+  assert.equal(painter.hasMissingGlyph('A中', covered), true)
+  assert.equal(painter.hasMissingGlyph('', covered), false)
+  assert.equal(painter.hasMissingGlyph('A', { size: 30 }), true)
+  // 代理字体栈含中文字体，读不到计算样式时也有统一字体。
+  assert.match(painter.fontFamily({}), /Microsoft YaHei/u)
+  assert.match(painter.fontFamily({}), /Noto Sans SC/u)
+})
+
+test('字符绘制:一段里只要缺字就整段用系统字体，不缺字才走图集遮罩', () => {
+  const { doc, calls } = glyphDocument()
+  const painter = new GlyphPainter(() => '', {})
+  const element = doc.createElement('div')
+  const style = { size: 30, color: { r: 1, g: 1, b: 1, a: 1 }, horizontal: 1, vertical: 256, spacing: 0 }
+  const covered = font({ glyphs: { 65: [0, 0, 20, 20, 0, 20, 25] } })
+
+  const system = doc.createElement('div')
+  painter.paint(system, '中文', covered, style, 200, 80)
+  assert.equal(system.textContent, '中文')
+  assert.ok(system.classList.contains('dotabyss-bitmap-text'))
+  assert.equal(system.children.length, 1)
+  assert.equal(system.children[0].className, 'dotabyss-glyphs')
+  assert.equal(system.children[0].width, 200)
+  assert.equal(system.children[0].height, 80)
+  assert.equal(calls.fills.length, 2)
+  assert.equal(calls.fills[0][0], '中')
+
+  // 全部字形在遮罩里时仍走位图路径；遮罩尚未就绪则保持系统字，不挂空画布。
+  let asked = 0
+  painter.masksFor = () => { asked += 1; return null }
+  painter.paint(element, 'A', covered, style, 200, 80)
+  assert.equal(asked, 1)
+  assert.equal(element.classList.contains('dotabyss-bitmap-text'), false)
+  assert.equal(element.children.length, 0)
+})
+
+test('系统字体绘制:按宽度折行、描边与正文分开画并保持对齐', () => {
+  const { doc, calls } = glyphDocument()
+  const painter = new GlyphPainter(() => '', {})
+  const element = doc.createElement('div')
+  const context = doc.createElement('canvas').getContext('2d')
+  const style = {
+    size: 30, color: { r: 1, g: 1, b: 1, a: 1 },
+    outlineColor: { r: 0, g: 0, b: 0, a: 1 }, outline: 0.15,
+    horizontal: 2, vertical: 256, spacing: 0,
+  }
+  const fontDoc = font({ glyphs: { 65: [0, 0, 20, 20, 0, 20, 25] } })
+
+  const drawn = painter.drawSystem(context, '中中中', fontDoc, style, { width: 50, height: 200 }, '"Test Sans", sans-serif')
+  assert.equal(drawn, true)
+  assert.equal(calls.strokes.length, 3)
+  assert.equal(calls.fills.length, 3)
+  // 30px 字号下每字宽 20，可用宽 50 只能放两字，第三字换行。
+  assert.equal(calls.fills[0][2], calls.fills[1][2])
+  assert.ok(calls.fills[2][2] > calls.fills[0][2])
+  // 居中对齐：第一行两字共 40px，左缘 (50 - 40) / 2 = 5。
+  assert.equal(calls.fills[0][1], 5)
+  assert.equal(element.textContent, '')
 })
