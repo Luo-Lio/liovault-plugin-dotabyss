@@ -44,7 +44,7 @@ function fakeTarget() {
   }
 }
 
-function makePlayer({ requestFullscreen, exitFullscreen } = {}) {
+function makePlayer({ requestFullscreen, exitFullscreen, idleMs } = {}) {
   const doc = fakeTarget()
   const classNames = new Set()
   const attributes = new Map()
@@ -78,8 +78,12 @@ function makePlayer({ requestFullscreen, exitFullscreen } = {}) {
     setAttribute(name, value) { attributes.set(name, value) },
     getAttribute(name) { return attributes.get(name) ?? null },
   }
-  const controller = createPlayerFullscreen({ root, document: doc, body, button })
+  const controller = createPlayerFullscreen({ root, document: doc, body, button, idleMs })
   return { controller, doc, root, button, body, classNames, scrollCalls }
+}
+
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 test('全屏：先进入影院态，原生成功只作增强，原生退出后解除影院态', async () => {
@@ -111,6 +115,35 @@ test('全屏：先进入影院态，原生成功只作增强，原生退出后�
   assert.equal(player.button.getAttribute('aria-pressed'), 'false')
   assert.equal(player.body.style.position, 'relative')
   assert.deepEqual(player.scrollCalls, [[0, 127]])
+  player.controller.destroy()
+})
+
+test('全屏：控件栏空闲后隐藏，移动、点击或按键重新显示，退出全屏恢复常显', async () => {
+  const player = makePlayer({ idleMs: 15 })
+  assert.equal(player.root.classList.contains('is-controls-hidden'), false)
+
+  await player.controller.toggle()
+  assert.equal(player.root.classList.contains('is-controls-hidden'), false, '刚进入全屏时先显示控件')
+  await wait(40)
+  assert.equal(player.root.classList.contains('is-controls-hidden'), true, '空闲后隐藏控件栏')
+
+  player.doc.dispatch('pointermove')
+  assert.equal(player.root.classList.contains('is-controls-hidden'), false, '鼠标移动重新显示')
+  await wait(40)
+  assert.equal(player.root.classList.contains('is-controls-hidden'), true)
+
+  player.doc.dispatch('pointerdown')
+  assert.equal(player.root.classList.contains('is-controls-hidden'), false, '屏幕点击重新显示')
+  await wait(40)
+  assert.equal(player.root.classList.contains('is-controls-hidden'), true)
+
+  player.doc.dispatch('keydown', { key: 'ArrowRight' })
+  assert.equal(player.root.classList.contains('is-controls-hidden'), false, '按键重新显示')
+
+  player.controller.exit()
+  assert.equal(player.root.classList.contains('is-controls-hidden'), false, '退出全屏后控件常显')
+  await wait(40)
+  assert.equal(player.root.classList.contains('is-controls-hidden'), false, '非全屏下不自动隐藏')
   player.controller.destroy()
 })
 
@@ -177,11 +210,13 @@ test('全屏：destroy 移除原生与 Escape 监听并恢复 body 状态', asyn
   assert.equal(player.doc.listeners.get('fullscreenchange')?.size, 1)
   assert.equal(player.doc.listeners.get('webkitfullscreenchange')?.size, 1)
   assert.equal(player.doc.listeners.get('keydown')?.size, 1)
+  assert.equal(player.doc.listeners.get('pointermove')?.size, 1)
 
   player.controller.destroy()
   assert.equal(player.doc.listeners.get('fullscreenchange')?.size, 0)
   assert.equal(player.doc.listeners.get('webkitfullscreenchange')?.size, 0)
   assert.equal(player.doc.listeners.get('keydown')?.size, 0)
+  assert.equal(player.doc.listeners.get('pointermove')?.size, 0)
   assert.equal(player.root.classList.contains('is-cinema'), false)
   assert.equal(player.root.classList.contains('is-fullscreen'), false)
   assert.equal(player.button.getAttribute('aria-pressed'), 'false')
@@ -213,4 +248,10 @@ test('页面：手机控制栏保留全屏入口，影院样式占满视口并�
   assert.match(pageJs, /exitFullscreen:\s*\(\)\s*=>\s*fullscreen\.exit\(\)/u)
   assert.match(pageJs, /function destroyEngine\(\)\s*\{\s*fullscreen\.exit\(\)\s*player\?\.destroy\(\)/u)
   assert.match(pageJs, /function resetVisuals\(\)\s*\{\s*destroyEngine\(\)/u)
+  assert.match(css, /\.pa-player\.is-fullscreen \.pa-controls\s*\{[^}]*transition:\s*opacity/u)
+  assert.match(css, /\.pa-player\.is-fullscreen \.pa-controls\s*\{[^}]*z-index:\s*12[^}]*background:\s*rgba\(8,\s*5,\s*18,\s*\.86\)/u, '全屏控件条为不透明浮层，压在剧情内容之上')
+  assert.match(css, /@media\s*\(min-aspect-ratio:\s*16\s*\/\s*9\)[\s\S]{0,240}\.pa-player\.is-fullscreen \.pa-dialogue\s*\{\s*bottom:\s*64px/u)
+  assert.match(css, /\.pa-player\.is-fullscreen\.is-controls-hidden \.pa-controls\s*\{[^}]*opacity:\s*0[^}]*pointer-events:\s*none/u)
+  assert.match(css, /\.pa-player\.is-fullscreen \.pa-player-notice\s*\{[^}]*transition:\s*opacity/u)
+  assert.match(css, /\.pa-player\.is-fullscreen\.is-controls-hidden \.pa-player-notice\s*\{[^}]*opacity:\s*0/u)
 })

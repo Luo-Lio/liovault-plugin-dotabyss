@@ -11,6 +11,7 @@ import {
   findDotabyssGeneration,
   formatBytes,
   gameAssetBase,
+  indexedIconUrl,
   kindLabel,
   loadDotabyssCatalog,
   loadDotabyssOverlay,
@@ -590,6 +591,53 @@ test('图片:精确键命中,按角色挑唯一文件,缺件与歧义不猜', ()
   assert.throws(() => assetImageUrl(index, '/lib/dotabyss/', 'missing'), /不在本代际索引/)
   assert.throws(() => assetImageUrl(index, '/lib/dotabyss/', 'no-image'), /缺少图片/)
   assert.throws(() => assetImageUrl({ entries: [] }, '/lib', 'x'))
+})
+
+test('头像兜底:失效的旧图标路径按文件名在索引里找唯一同名图标', () => {
+  const index = {
+    entries: [
+      {
+        key: 'Assets/Icon/CharaIcon/M/G/Common_CharaIcon_M_100401000G.png',
+        kind: 'icon',
+        files: [{ role: 'texture', path: 'assets/icon/350bd5f2/Common_CharaIcon_M_100401000G.png' }],
+      },
+      {
+        key: 'Assets/Icon/CharaIcon/M/G/Other.png',
+        kind: 'icon',
+        files: [{ role: 'texture', path: 'assets/icon/aaaa1111/Other.png' }],
+      },
+      {
+        key: 'Assets/Icon/CharaIcon/M/X/Dup.png',
+        kind: 'icon',
+        files: [{ role: 'texture', path: 'assets/icon/bbbb2222/Dup.png' }],
+      },
+      {
+        key: 'Assets/Icon/CharaIcon/M/X/Dup2.png',
+        kind: 'icon',
+        files: [{ role: 'texture', path: 'assets/icon/cccc3333/Dup.png' }],
+      },
+      {
+        key: 'Assets/CharaStand/NotIcon.png',
+        kind: 'charastand',
+        files: [{ role: 'texture', path: 'assets/icon/gggg4444/NotIcon.png' }],
+      },
+    ],
+  }
+  assert.equal(
+    indexedIconUrl(index, '/lib/dotabyss', 'assets/icon/deadbeef/Common_CharaIcon_M_100401000G.png'),
+    '/lib/dotabyss/assets/icon/350bd5f2/Common_CharaIcon_M_100401000G.png',
+  )
+  // 同名图标有多份时不猜，找不到或不是图标条目时也不猜。
+  assert.equal(indexedIconUrl(index, '/lib/dotabyss', 'assets/icon/deadbeef/Dup.png'), null)
+  assert.equal(indexedIconUrl(index, '/lib/dotabyss', 'assets/icon/deadbeef/Unknown.png'), null)
+  assert.equal(indexedIconUrl(index, '/lib/dotabyss', 'assets/icon/deadbeef/NotIcon.png'), null)
+  assert.equal(indexedIconUrl(index, '/lib/dotabyss', ''), null)
+  assert.equal(indexedIconUrl(null, '/lib/dotabyss', 'assets/icon/x/y.png'), null)
+  // 资源根不同则重建地址。
+  assert.equal(
+    indexedIconUrl(index, '/lib/other', 'assets/icon/deadbeef/Common_CharaIcon_M_100401000G.png'),
+    '/lib/other/assets/icon/350bd5f2/Common_CharaIcon_M_100401000G.png',
+  )
 })
 
 test('分类:固定类别顺序在前,未知 kind 追加;派生条目被排除', () => {

@@ -1197,6 +1197,12 @@ def test_build_derived_without_master_data_updates_roster_from_official_catalog(
         ],
     )
 
+    # 上一代已下载的图片在活树上；目录合并保留它们，不在活树上的路径会被清空。
+    for retained in ("assets/old-g.png", "assets/old-g-icon.png"):
+        target = game_root / retained
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"image")
+
     module = DotabyssModule(
         parse_catalog(_catalog_with_keys([icon_x, stand_x, icon_new, stand_new, voice_new])),
         source_mode="official_cdn",

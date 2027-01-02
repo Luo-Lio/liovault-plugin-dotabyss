@@ -1221,7 +1221,7 @@ class DotabyssModule:
                         if official_roster != previous_roster:
                             catalog_doc["metadataSource"] = "official_catalog"
                         payloads["catalog.json"] = _json_bytes(catalog_doc)
-                    return payloads
+                    return _prune_stale_roster_assets(payloads, root)
             else:
                 # 局部下载且本机没有主数据：只按本次导出的脚本生成候选目录，
                 # 其余章节由合并步骤从上一代派生目录保留。
@@ -1485,7 +1485,7 @@ class DotabyssModule:
             # 上一代可能来自旧版 seed：目录写着语音条数，音频却没随包发布。
             # 合并后按本代实际落盘文件复核，避免把未下载继续显示成已下载。
             payloads = _prune_unbacked_voice(payloads, root)
-        return _dedupe_catalog_characters(payloads)
+        return _prune_stale_roster_assets(_dedupe_catalog_characters(payloads), root)
 
     def build_derived_for_delete(
         self, index: Any, generation_root: Path
@@ -6384,6 +6384,74 @@ def _material_catalog(entries: list[Any]) -> dict[str, list[tuple[str, str, str,
             (key.casefold(), name, name.rsplit(".", 1)[0], entry)
         )
     return catalog
+
+
+def _prune_stale_roster_assets(
+    payloads: dict[str, bytes], root: Path
+) -> dict[str, bytes]:
+    """清掉 roster 变体里在活树上已经不存在的头像、立绘与分层场景路径。
+
+    目录会沿用上一代的图标与立绘路径：旧代际回收把原文件删掉、或索引换了
+    内容寻址路径之后，这些路径会 404，角色卡只剩破图，资源状态却仍显示齐全。
+    写目录前按当前活树逐个复核：文件不在就清空该字段（保留 ``key`` 作为下载
+    入口），观看层据此回退到立绘、索引头像或占位，不再请求确定不存在的地址。
+
+    Args:
+        payloads: 派生文件映射，其中 ``catalog.json`` 是待写出的目录。
+        root: 当前游戏活树根，图片在根下，分层场景在其 ``derived/`` 下。
+
+    Returns:
+        dict[str, bytes]: 清掉死路径后的派生映射；没有变化时原样返回。
+
+    复杂度:
+        时间 O(roster 变体数 × 路径解析 + 命中路径的 stat)，空间 O(目录大小)。
+    """
+    raw = payloads.get("catalog.json")
+    if raw is None:
+        return payloads
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (AttributeError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return payloads
+    if not isinstance(doc, dict):
+        return payloads
+    roster = doc.get("roster")
+    if not isinstance(roster, list):
+        return payloads
+
+    def present(relative: Any, *, under_derived: bool = False) -> bool:
+        if not isinstance(relative, str) or not relative:
+            return False
+        target = f"derived/{relative}" if under_derived else relative
+        path = _safe_generation_path(root, target)
+        return path is not None and path.is_file()
+
+    changed = False
+    for row in roster:
+        if not isinstance(row, Mapping):
+            continue
+        skins = row.get("skins")
+        if not isinstance(skins, list):
+            continue
+        for skin in skins:
+            variants = skin.get("variants") if isinstance(skin, Mapping) else None
+            if not isinstance(variants, Mapping):
+                continue
+            for variant in variants.values():
+                if not isinstance(variant, dict):
+                    continue
+                for field in ("icon", "image"):
+                    value = variant.get(field)
+                    if value is not None and not present(value):
+                        variant[field] = None
+                        changed = True
+                scene = variant.get("scene")
+                if scene is not None and not present(scene, under_derived=True):
+                    variant["scene"] = None
+                    changed = True
+    if not changed:
+        return payloads
+    return {**payloads, "catalog.json": _json_bytes(doc)}
 
 
 def _dedupe_catalog_characters(payloads: dict[str, bytes]) -> dict[str, bytes]:

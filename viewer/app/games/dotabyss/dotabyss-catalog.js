@@ -1636,6 +1636,55 @@ export function characterPortraitUrl(index, assetBase, portraitKey) {
   }
 }
 
+/** 索引到「图标文件名 → 地址」表的缓存；索引或资源根变化时重建。 */
+const iconNameUrlCache = new WeakMap()
+
+/**
+ * 目录里的图标路径已经失效时，按文件名在索引里找唯一的同名图标地址。
+ *
+ * 内容寻址目录会因重新导出换路径，目录里保留的上一代图标地址随之 404。
+ * 索引里有同名图标且只有一份时直接用它的地址；找不到或同名有多份时不猜。
+ *
+ * @param {object} index - 代际索引。
+ * @param {string} assetBase - 代际资源根。
+ * @param {string} path - 目录里记录的旧图标路径。
+ * @returns {string|null} 同名图标的同源地址；缺失或有歧义时返回 null。
+ */
+export function indexedIconUrl(index, assetBase, path) {
+  if (!index || typeof index !== 'object') return null
+  if (typeof path !== 'string' || !path) return null
+  const name = path.replace(/\\/gu, '/').split('/').pop()
+  if (!name) return null
+  let cached = iconNameUrlCache.get(index)
+  if (!cached || cached.assetBase !== assetBase) {
+    const byName = new Map()
+    const entries = Array.isArray(index.entries) ? index.entries : []
+    for (const entry of entries) {
+      if (entry?.kind !== 'icon') continue
+      let url = null
+      try {
+        url = entryImageUrl(assetBase, entry)
+      } catch {
+        url = null
+      }
+      if (!url) continue
+      for (const file of Array.isArray(entry.files) ? entry.files : []) {
+        if (typeof file?.path !== 'string' || !file.path) continue
+        const key = file.path.replace(/\\/gu, '/').split('/').pop()
+        if (!key) continue
+        const urls = byName.get(key)
+        if (urls) urls.add(url)
+        else byName.set(key, new Set([url]))
+      }
+    }
+    cached = { assetBase, byName }
+    iconNameUrlCache.set(index, cached)
+  }
+  const urls = cached.byName.get(name)
+  if (!urls || urls.size !== 1) return null
+  return [...urls][0]
+}
+
 /** @param {string} kind - 资源类别。@returns {string} 界面标签；未登记时原样返回。 */
 export function kindLabel(kind) {
   if (typeof kind !== 'string') return ''

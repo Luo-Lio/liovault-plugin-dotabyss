@@ -1,9 +1,11 @@
 const FULLSCREEN_CLASS = 'is-fullscreen'
 const CINEMA_CLASS = 'is-cinema'
+const CONTROLS_HIDDEN_CLASS = 'is-controls-hidden'
 const BODY_STYLE_PROPERTIES = Object.freeze(['position', 'top', 'left', 'right', 'width', 'overflow'])
+const CONTROL_ACTIVITY_EVENTS = Object.freeze(['pointermove', 'pointerdown', 'touchstart', 'click'])
 
-/** @param {{root: HTMLElement, document: Document, body?: HTMLElement, button: HTMLButtonElement}} options - Fullscreen dependencies. */
-export function createPlayerFullscreen({ root, document: doc, body = doc?.body, button } = {}) {
+/** @param {{root: HTMLElement, document: Document, body?: HTMLElement, button: HTMLButtonElement, idleMs?: number}} options - Fullscreen dependencies. */
+export function createPlayerFullscreen({ root, document: doc, body = doc?.body, button, idleMs = 3000 } = {}) {
   if (!root?.classList || !doc?.addEventListener || !doc?.removeEventListener
     || !body?.style || !button?.setAttribute) {
     throw new TypeError('播放器全屏控制器缺少 root、document、body 或 button。')
@@ -15,6 +17,47 @@ export function createPlayerFullscreen({ root, document: doc, body = doc?.body, 
   let requestToken = 0
   let bodySnapshot = null
   let nativeExitPending = false
+  let controlsActive = false
+  let controlsHideTimer = null
+  const controlsIdle = Number.isFinite(idleMs) && idleMs >= 0 ? idleMs : 3000
+  const view = doc.defaultView
+  const setTimer = typeof view?.setTimeout === 'function' ? view.setTimeout.bind(view) : setTimeout
+  const clearTimer = typeof view?.clearTimeout === 'function' ? view.clearTimeout.bind(view) : clearTimeout
+
+  function clearControlsTimer() {
+    if (controlsHideTimer === null) return
+    clearTimer(controlsHideTimer)
+    controlsHideTimer = null
+  }
+
+  function hideControls() {
+    controlsHideTimer = null
+    if (!controlsActive || destroyed) return
+    root.classList.add(CONTROLS_HIDDEN_CLASS)
+  }
+
+  function showControls() {
+    if (!controlsActive || destroyed) return
+    root.classList.remove(CONTROLS_HIDDEN_CLASS)
+    clearControlsTimer()
+    controlsHideTimer = setTimer(hideControls, controlsIdle)
+  }
+
+  function resetControls() {
+    clearControlsTimer()
+    root.classList.remove(CONTROLS_HIDDEN_CLASS)
+  }
+
+  function syncControls(active) {
+    if (active === controlsActive) return
+    controlsActive = active
+    if (active) showControls()
+    else resetControls()
+  }
+
+  function onControlActivity() {
+    if (controlsActive) showControls()
+  }
 
   function hasNativeFullscreen() {
     return doc.fullscreenElement === root || doc.webkitFullscreenElement === root
@@ -26,6 +69,7 @@ export function createPlayerFullscreen({ root, document: doc, body = doc?.body, 
     root.classList.toggle(FULLSCREEN_CLASS, active)
     button.setAttribute('aria-label', active ? '退出全屏' : '全屏')
     button.setAttribute('aria-pressed', active ? 'true' : 'false')
+    syncControls(active)
   }
 
   function lockBody() {
@@ -59,6 +103,7 @@ export function createPlayerFullscreen({ root, document: doc, body = doc?.body, 
   }
 
   function onEscape(event) {
+    if (controlsActive) showControls()
     if (!cinemaActive || event.key !== 'Escape') return
     event.preventDefault()
     event.stopPropagation()
@@ -162,8 +207,11 @@ export function createPlayerFullscreen({ root, document: doc, body = doc?.body, 
     doc.removeEventListener('fullscreenchange', onFullscreenChange)
     doc.removeEventListener('webkitfullscreenchange', onFullscreenChange)
     doc.removeEventListener('keydown', onEscape, true)
+    for (const type of CONTROL_ACTIVITY_EVENTS) doc.removeEventListener(type, onControlActivity)
+    clearControlsTimer()
+    controlsActive = false
     cinemaActive = false
-    root.classList.remove(CINEMA_CLASS, FULLSCREEN_CLASS)
+    root.classList.remove(CINEMA_CLASS, FULLSCREEN_CLASS, CONTROLS_HIDDEN_CLASS)
     unlockBody()
     button.setAttribute('aria-label', '全屏')
     button.setAttribute('aria-pressed', 'false')
@@ -173,6 +221,7 @@ export function createPlayerFullscreen({ root, document: doc, body = doc?.body, 
   nativeActive = hasNativeFullscreen()
   doc.addEventListener('fullscreenchange', onFullscreenChange)
   doc.addEventListener('webkitfullscreenchange', onFullscreenChange)
+  for (const type of CONTROL_ACTIVITY_EVENTS) doc.addEventListener(type, onControlActivity, { passive: true })
   syncState()
 
   return { toggle, exit, destroy }

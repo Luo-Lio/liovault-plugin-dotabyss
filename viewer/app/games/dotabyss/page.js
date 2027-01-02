@@ -62,6 +62,7 @@ import {
   derivedBase,
   findDotabyssGeneration,
   gameAssetBase,
+  indexedIconUrl,
   loadDotabyssCatalog,
   loadDotabyssOverlay,
   loadDotabyssProgram,
@@ -2702,16 +2703,23 @@ function writeFavorites() {
 }
 
 /**
- * 角色卡头像：优先第一张立绘的常态图标（没有图标就用合成图），再退回目录头像。
+ * 角色卡头像的候选地址：目录图标 → 索引同名图标 → 合成图 → 索引头像。
+ * 目录里的旧图标路径失效时逐级回退，任何一级 404 都不会留下破图。
  * @param {object} character - `archive.characters[n]`。
- * @returns {string|null} 图片地址；都不可用时为 null。
+ * @returns {string[]} 去重后的图片地址；都不可用时为空数组。
  */
-function rosterPortraitUrl(character) {
+function rosterPortraitUrls(character) {
   const first = sortedSkins(character.roster?.skins)[0]
   const variant = first?.variants?.G ?? first?.variants?.X
-  const own = assetUrl(variant?.icon) ?? assetUrl(variant?.image)
-  if (own) return own
-  return characterPortraitUrl(library.index, library.assetBase, character.portrait_key)
+  const urls = []
+  const push = (value) => {
+    if (value && !urls.includes(value)) urls.push(value)
+  }
+  push(assetUrl(variant?.icon))
+  if (variant?.icon) push(indexedIconUrl(library.index, library.assetBase, variant.icon))
+  push(assetUrl(variant?.image))
+  push(characterPortraitUrl(library.index, library.assetBase, character.portrait_key))
+  return urls
 }
 
 /**
@@ -2729,21 +2737,27 @@ function setSwitchAvatar(element, character, index, { size = 28, lazy = false, p
     mark.setAttribute('aria-hidden', 'true')
     return mark
   }
-  const url = rosterPortraitUrl(character)
-  if (!url) {
+  const urls = rosterPortraitUrls(character)
+  if (!urls.length) {
     element.replaceChildren(fallback())
     return
   }
   const image = el('img', 'pa-switch-avatar-img')
-  image.src = url
   image.alt = ''
   image.width = size
   image.height = size
   image.loading = lazy ? 'lazy' : 'eager'
   image.decoding = 'async'
+  let position = 0
   image.addEventListener('error', () => {
+    position += 1
+    if (position < urls.length) {
+      image.src = urls[position]
+      return
+    }
     if (image.parentElement === element) element.replaceChildren(fallback())
-  }, { once: true })
+  })
+  image.src = urls[0]
   element.replaceChildren(image)
 }
 
@@ -2820,16 +2834,27 @@ function rosterCard(character, index) {
   const portrait = el('span', 'pa-portrait')
   portrait.dataset.tone = tone
   portrait.setAttribute('aria-hidden', 'true')
-  const url = rosterPortraitUrl(character)
-  if (url) {
+  const urls = rosterPortraitUrls(character)
+  if (urls.length) {
     const image = document.createElement('img')
     image.className = 'pa-portrait-img'
-    image.src = url
     image.alt = ''
     image.width = 600
     image.height = 900
     image.loading = index < 5 ? 'eager' : 'lazy'
     image.fetchPriority = index < 5 ? 'high' : 'auto'
+    let position = 0
+    image.addEventListener('error', () => {
+      position += 1
+      if (position < urls.length) {
+        image.src = urls[position]
+        return
+      }
+      if (image.parentElement === portrait) {
+        image.replaceWith(el('span', 'pa-silhouette'), el('span', 'pa-portrait-tag', '立绘缺失'))
+      }
+    })
+    image.src = urls[0]
     portrait.append(image)
   } else {
     portrait.append(el('span', 'pa-silhouette'), el('span', 'pa-portrait-tag', '立绘缺失'))

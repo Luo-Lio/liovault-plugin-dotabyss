@@ -3839,3 +3839,70 @@ def test_dedupe_catalog_characters_remaps_story_references():
         "100901000",
         "100901000",
     ]
+
+
+def test_prune_stale_roster_assets_clears_missing_icon_image_and_scene(tmp_path):
+    """目录里已不在活树上的图标、立绘与分层场景路径写盘前清空。"""
+    from games.dotabyss.module import _prune_stale_roster_assets
+
+    root = tmp_path / "dotabyss"
+    (root / "assets/icon").mkdir(parents=True)
+    (root / "assets/icon/present.png").write_bytes(b"png")
+    (root / "assets/chara.png").write_bytes(b"png")
+    (root / "derived/portraits").mkdir(parents=True)
+    (root / "derived/portraits/present.json").write_bytes(b"{}")
+    doc = {"roster": [
+        {"id": "1", "skins": [{"variants": {
+            "G": {
+                "icon": "assets/icon/present.png",
+                "image": "assets/chara.png",
+                "scene": "portraits/present.json",
+            },
+            "X": {
+                "icon": "assets/icon/gone.png",
+                "image": "assets/gone.png",
+                "scene": "portraits/gone.json",
+            },
+        }}]},
+        {"id": "2", "skins": [{"variants": {"G": {
+            "icon": "assets/icon/gone.png", "image": None, "scene": None,
+        }}}]},
+        {"id": "3", "skins": [{"variants": {"G": {
+            "icon": "../outside.png",
+            "image": "assets/icon/present.png",
+            "scene": "../../outside.json",
+        }}}]},
+    ]}
+    payloads = {
+        "catalog.json": json.dumps(doc).encode("utf-8"),
+        "stories/s.json": b"{}",
+    }
+
+    out = _prune_stale_roster_assets(payloads, root)
+    merged = json.loads(out["catalog.json"])
+    kept = merged["roster"][0]["skins"][0]["variants"]
+    assert kept["G"] == {
+        "icon": "assets/icon/present.png",
+        "image": "assets/chara.png",
+        "scene": "portraits/present.json",
+    }
+    assert kept["X"] == {"icon": None, "image": None, "scene": None}
+    assert merged["roster"][1]["skins"][0]["variants"]["G"]["icon"] is None
+    assert merged["roster"][2]["skins"][0]["variants"]["G"] == {
+        "icon": None,
+        "image": "assets/icon/present.png",
+        "scene": None,
+    }
+    assert out["stories/s.json"] == b"{}"
+
+    # 路径全部有效时原样返回，不重写目录。
+    clean = {
+        "catalog.json": json.dumps({"roster": [{"id": "1", "skins": [{
+            "variants": {"G": {"icon": "assets/icon/present.png"}},
+        }]}]}).encode("utf-8"),
+    }
+    assert _prune_stale_roster_assets(clean, root) is clean
+    # 缺目录或不是合法 JSON 时不改原样返回。
+    assert _prune_stale_roster_assets({"catalog.json": b"not json"}, root) == {
+        "catalog.json": b"not json",
+    }
